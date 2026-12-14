@@ -702,7 +702,7 @@ fn device_details(
             )),
     );
 
-    let mut detail_row = |label: &str, value: &str| {
+    let detail_row = |label: &str, value: &str| {
         div()
             .flex()
             .gap(px(16.))

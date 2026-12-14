@@ -45,7 +45,7 @@ jobs:
           workspaces: "."
 
       - name: Check (desktop)
-        run: cargo check --package localsend-desktop --message-format short
+        run: cargo check --package localsend-desktop
 
       - name: Clippy (desktop)
-        run: cargo clippy --package localsend-desktop --message-format short
+        run: cargo clippy --package localsend-desktop
