@@ -3,6 +3,7 @@
 mod app;
 mod icons;
 mod logo;
+mod network;
 mod receive;
 mod send;
 mod settings;
@@ -16,12 +17,37 @@ use gpui::{
     WindowBounds, WindowOptions, div, point, prelude::*, px, size,
 };
 use gpui_platform as platform;
+use storage::{ColorMode, ThemeMode};
 use widgets::Theme;
 
 struct Root {
-    theme: Theme,
     state: app::State,
     tab: Tab,
+}
+
+/// The theme from the settings: mode picks light/dark (System follows the
+/// OS appearance) and OLED blacks out the surfaces.
+fn theme_for(cx: &App, state: &app::State) -> Theme {
+    let settings = state.read(cx).storage.settings().clone();
+    let dark = match settings.theme {
+        ThemeMode::Dark => true,
+        ThemeMode::Light => false,
+        ThemeMode::System => matches!(cx.window_appearance(), gpui::WindowAppearance::Dark),
+    };
+    let mut colors = theme::Colors::new(dark);
+    if dark && settings.color_mode == ColorMode::Oled {
+        let black = gpui::rgb(0x000000);
+        colors.surface = black;
+        colors.surface_container_low = black;
+        colors.surface_container = black;
+        colors.surface_container_high = black;
+        colors.surface_container_highest = black;
+    }
+    Theme {
+        colors,
+        font: SharedString::from("Noto Sans"),
+        icon_font: SharedString::from("Material Icons"),
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -33,8 +59,10 @@ enum Tab {
 
 impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let c = self.theme.colors;
-        let theme = &self.theme;
+        let current = theme_for(cx, &self.state);
+        cx.set_reduce_motion(!self.state.read(cx).storage.settings().animations);
+        let c = current.colors;
+        let theme = &current;
         let tab = self.tab;
         let entity = cx.entity().clone();
 
@@ -64,9 +92,13 @@ impl Render for Root {
         };
 
         let content = match tab {
-            Tab::Receive => receive::render(self.theme.clone_for_render(), &self.state, window, cx).into_any_element(),
-            Tab::Send => send::render(self.theme.clone_for_render(), &self.state, window, cx).into_any_element(),
-            Tab::Settings => settings::render(self.theme.clone_for_render(), &self.state, window, cx).into_any_element(),
+            Tab::Receive => receive::render(current.clone_for_render(), &self.state, window, cx)
+                .into_any_element(),
+            Tab::Send => {
+                send::render(current.clone_for_render(), &self.state, window, cx).into_any_element()
+            }
+            Tab::Settings => settings::render(current.clone_for_render(), &self.state, window, cx)
+                .into_any_element(),
         };
 
         div()
@@ -89,9 +121,19 @@ impl Render for Root {
                             .text_color(c.primary)
                             .child("LocalSend"),
                     )
-                    .child(rail("Receive", Tab::Receive, icons::WIFI_FIND, tab == Tab::Receive))
+                    .child(rail(
+                        "Receive",
+                        Tab::Receive,
+                        icons::WIFI_FIND,
+                        tab == Tab::Receive,
+                    ))
                     .child(rail("Send", Tab::Send, icons::SEND, tab == Tab::Send))
-                    .child(rail("Settings", Tab::Settings, icons::SETTINGS, tab == Tab::Settings)),
+                    .child(rail(
+                        "Settings",
+                        Tab::Settings,
+                        icons::SETTINGS,
+                        tab == Tab::Settings,
+                    )),
             )
             .child(div().flex().flex_1().h_full().child(content))
     }
@@ -103,12 +145,19 @@ fn main() {
         .run(|cx: &mut App| {
             cx.text_system()
                 .add_fonts(vec![
-                    include_bytes!("../assets/fonts/NotoSans.ttf").as_slice().into(),
-                    include_bytes!("../assets/material-icons/MaterialIcons-Regular.otf").as_slice().into(),
+                    include_bytes!("../assets/fonts/NotoSans.ttf")
+                        .as_slice()
+                        .into(),
+                    include_bytes!("../assets/material-icons/MaterialIcons-Regular.otf")
+                        .as_slice()
+                        .into(),
                 ])
                 .expect("bundled fonts are valid");
 
-            let bounds = WindowBounds::Windowed(Bounds::new(point(px(0.), px(0.)), size(px(900.), px(600.))));
+            let bounds = WindowBounds::Windowed(Bounds::new(
+                point(px(0.), px(0.)),
+                size(px(900.), px(600.)),
+            ));
             cx.open_window(
                 WindowOptions {
                     window_bounds: Some(bounds),
@@ -117,11 +166,6 @@ fn main() {
                 |_window, cx| {
                     let state = app::start(cx);
                     cx.new(|_| Root {
-                        theme: Theme {
-                            colors: theme::palette_light(),
-                            font: SharedString::from("Noto Sans"),
-                            icon_font: SharedString::from("Material Icons"),
-                        },
                         state,
                         tab: Tab::Receive,
                     })

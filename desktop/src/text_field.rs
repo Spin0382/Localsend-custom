@@ -2,10 +2,10 @@
 //! settings pages use: filled `secondaryContainer` box, 5px radius, 1px focus outline,
 //! keystrokes appended through the window's input handler (IME and key repeat included).
 
-use gpui::{App, Entity, FocusHandle, prelude::*};
 use gpui::SharedString;
+use gpui::{App, Div, Entity, FocusHandle, IntoElement, ParentElement, Styled, prelude::*, px};
 
-
+use crate::widgets::Theme;
 
 /// A one-line text state shared with the form that owns it.
 #[derive(Clone)]
@@ -35,6 +35,52 @@ impl TextField {
             *t = value.into();
             cx.notify();
         });
+    }
+
+    /// The filled input box: click to focus, keystrokes while focused edit
+    /// the text. The owning view must re-render on change (the text entity
+    /// notifies, and views read it through [`TextField::value`]).
+    pub fn view(&self, theme: &Theme, cx: &mut App) -> Div {
+        let text = self.value(cx);
+        let shown = if text.is_empty() {
+            self.placeholder.clone()
+        } else if self.obscure {
+            SharedString::from("\u{2022}".repeat(text.chars().count()))
+        } else {
+            SharedString::from(text)
+        };
+        let muted = text.is_empty();
+        let for_keys = self.clone();
+        let for_click = self.clone();
+        div()
+            .flex()
+            .items_center()
+            .min_w(px(200.))
+            .px(px(12.))
+            .py(px(8.))
+            .rounded(px(crate::theme::RADIUS_INPUT))
+            .bg(theme.colors.secondary_container)
+            .track_focus(&self.focus)
+            .cursor_text()
+            .on_key_down(move |event, _window, cx| {
+                if for_keys.key_down(&event.keystroke, cx) {
+                    cx.notify();
+                }
+            })
+            .on_click(move |_, window, cx| {
+                for_click.focus.focus(window, cx);
+            })
+            .child(
+                div()
+                    .font_family(theme.font.clone())
+                    .text_size(px(crate::theme::text::BODY_LARGE))
+                    .text_color(if muted {
+                        theme.colors.on_surface_variant
+                    } else {
+                        theme.colors.on_surface
+                    })
+                    .child(shown),
+            )
     }
 
     /// Handles one keystroke; returns true when the field consumed it.

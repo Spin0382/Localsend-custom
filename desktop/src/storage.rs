@@ -23,13 +23,39 @@ pub const DEFAULT_PORT: u16 = 53317;
 pub const DEFAULT_MULTICAST_GROUP: &str = "224.0.0.167";
 
 const ADJECTIVES: &[&str] = &[
-    "Awful", "Bespectacled", "Cool", "Curious", "Long", "Nervous", "Odd", "Polite", "Short", "Ugly",
+    "Awful",
+    "Bespectacled",
+    "Cool",
+    "Curious",
+    "Long",
+    "Nervous",
+    "Odd",
+    "Polite",
+    "Short",
+    "Ugly",
     "Wild",
 ];
 const FRUITS: &[&str] = &[
-    "Ackee", "Broccoli", "Carrot", "Eggplant", "Grapefruit", "Grapes", "Jalapeño", "Kiwi", "Kohlrabi",
-    "Lettuce", "Lime", "Mango", "Mushroom", "Nectarine", "Onion", "Peach", "Pineapple", "Potato",
-    "Raspberry", "Tomato",
+    "Ackee",
+    "Broccoli",
+    "Carrot",
+    "Eggplant",
+    "Grapefruit",
+    "Grapes",
+    "Jalapeño",
+    "Kiwi",
+    "Kohlrabi",
+    "Lettuce",
+    "Lime",
+    "Mango",
+    "Mushroom",
+    "Nectarine",
+    "Onion",
+    "Peach",
+    "Pineapple",
+    "Potato",
+    "Raspberry",
+    "Tomato",
 ];
 
 /// `generateRandomAlias()` of the app: one adjective and one fruit, hostname
@@ -322,10 +348,10 @@ impl Storage {
     pub fn save(&self) {
         let path = self.dir.join("desktop.json");
         let temp = path.with_extension("json.tmp");
-        if let Ok(text) = serde_json::to_string_pretty(&self.store) {
-            if std::fs::write(&temp, text).is_ok() {
-                let _ = std::fs::rename(&temp, &path);
-            }
+        if let Ok(text) = serde_json::to_string_pretty(&self.store)
+            && std::fs::write(&temp, text).is_ok()
+        {
+            let _ = std::fs::rename(&temp, &path);
         }
     }
 }
