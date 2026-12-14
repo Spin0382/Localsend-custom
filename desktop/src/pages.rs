@@ -626,7 +626,7 @@ fn manual_address(
                     icons::INFO_OUTLINE,
                     move |_, _w, cx| {
                         root_details.update(cx, |this, cx| {
-                            this.page = Some(Page::DeviceDetails(Box::new(dev_details)));
+                            this.page = Some(Page::DeviceDetails(Box::new(dev_details.clone())));
                             cx.notify();
                         });
                     },
