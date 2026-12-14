@@ -32,20 +32,11 @@ jobs:
           tar -xzf Localsend-baseline/Localsend-baseline.tar.gz -C base
           tar -xzf Localsend-fixed/Localsend-fixed.tar.gz -C fixed
 
-      - name: Smoke run
-        run: |
-          Xvfb :99 -screen 0 1366x768x24 +extension GLX &
-          sleep 2
-          export DISPLAY=:99 LIBGL_ALWAYS_SOFTWARE=1
-          timeout 15 ./fixed/localsend_app > smoke.out 2>&1 || echo "exit=$?"
-          tail -10 smoke.out
-
       - name: Measure
         env:
           LIBGL_ALWAYS_SOFTWARE: "1"
         run: |
-          pgrep Xvfb >/dev/null || (Xvfb :99 -screen 0 1366x768x24 +extension GLX & sleep 2)
-          DISPLAY=:99 python3 .github/bench/measure.py
+          xvfb-run -a --server-args="-screen 0 1366x768x24 +extension GLX" python3 .github/bench/measure.py
 
       - name: Show summary
         run: cat measurements/summary.txt
