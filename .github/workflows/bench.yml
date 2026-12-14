@@ -1,0 +1,63 @@
+name: Bench variants
+
+on:
+  workflow_dispatch:
+
+env:
+  FLUTTER_VERSION: "3.41.9"
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout baseline
+        uses: actions/checkout@v6
+        with:
+          ref: bench-baseline
+          path: baseline
+      - name: Checkout fixed
+        uses: actions/checkout@v6
+        with:
+          ref: bench-fixed
+          path: fixed
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake libgtk-3-dev ninja-build libayatana-appindicator3-dev
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: "stable"
+
+      - name: Install Rust
+        run: rustup toolchain install --profile minimal
+
+      - name: Build baseline
+        working-directory: baseline/app
+        run: |
+          flutter pub get
+          (cd ../../baseline/packages/localsend_isolates/rust_builder/cargokit/build_tool && flutter pub get)
+          flutter build linux --release
+
+      - name: Build fixed
+        working-directory: fixed/app
+        run: |
+          flutter pub get
+          (cd ../../fixed/packages/localsend_isolates/rust_builder/cargokit/build_tool && flutter pub get)
+          flutter build linux --release
+
+      - name: Package
+        run: |
+          tar -czf Localsend-baseline.tar.gz -C baseline/app/build/linux/x64/release/bundle .
+          tar -czf Localsend-fixed.tar.gz -C fixed/app/build/linux/x64/release/bundle .
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: Localsend-baseline
+          path: Localsend-baseline.tar.gz
+      - uses: actions/upload-artifact@v6
+        with:
+          name: Localsend-fixed
+          path: Localsend-fixed.tar.gz
