@@ -12,26 +12,36 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v6
-      - name: Install X tooling
+      - name: Install X and GL tooling
         run: |
           sudo apt-get update
-          sudo apt-get install -y xvfb xdotool libgtk-3-0 libayatana-appindicator3-1
+          sudo apt-get install -y xvfb xdotool wmctrl libegl1 libgles2 libgl1 libglx-mesa0 libgl1-mesa-dri libgtk-3-0 libayatana-appindicator3-1
       - name: Download build
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh run download 49211370695 --repo "${{ github.repository }}" -n Localsend-fixed
-          ls -la
-          tar -xzf Localsend-fixed.tar.gz -C fixed || (mkdir -p fixed && tar -xzf Localsend-fixed.tar.gz -C fixed)
-          ls -la fixed | head
-      - name: Run and capture
+          mkdir -p fixed
+          tar -xzf Localsend-fixed.tar.gz -C fixed
+      - name: Run with probe
         run: |
-          Xvfb :99 -screen 0 1366x768x24 &
+          Xvfb :99 -screen 0 1366x768x24 +extension GLX &
           sleep 2
-          export DISPLAY=:99
-          echo "--- try run ---"
-          timeout 20 ./fixed/localsend_app > run.out 2>&1 || echo "exit=$?"
-          tail -40 run.out
+          export DISPLAY=:99 LIBGL_ALWAYS_SOFTWARE=1
+          export LOCALSEND_FRAME_LOG=/tmp/frames.log
+          rm -f /tmp/frames.log
+          ./fixed/localsend_app > run.out 2>&1 &
+          APP=$!
+          sleep 12
+          echo "--- alive? ---"
+          kill -0 $APP && echo alive || echo dead
+          echo "--- frames file ---"
+          ls -la /tmp/frames.log || echo "no frames file"
+          head -5 /tmp/frames.log 2>/dev/null
+          wc -l /tmp/frames.log 2>/dev/null
           echo "--- windows ---"
-          xdotool search --name "LocalSend" || true
-          wmctrl -l || true
+          xdotool search --name "." 2>/dev/null | head
+          xdotool search --name "LocalSend" 2>/dev/null
+          echo "--- run.out tail ---"
+          tail -15 run.out
+          kill $APP 2>/dev/null || true
