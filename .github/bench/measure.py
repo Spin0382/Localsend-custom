@@ -14,9 +14,12 @@ def frames(path):
     with open(path) as f:
         for line in f:
             p = line.split()
-            # The probe writes: frame <buildMs> <rasterMs> <totalMs>
+            # The probe writes: frame <buildMs> <rasterMs> <totalMs>; the first line is the header.
             if len(p) == 4 and p[0] == "frame":
-                rows.append((float(p[1]), float(p[2]), float(p[3])))
+                try:
+                    rows.append((float(p[1]), float(p[2]), float(p[3])))
+                except ValueError:
+                    continue
     return rows
 
 def pct(vals, q):
