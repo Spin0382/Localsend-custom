@@ -3,7 +3,7 @@
 //! keystrokes appended through the window's input handler (IME and key repeat included).
 
 use gpui::SharedString;
-use gpui::{App, Div, Entity, FocusHandle, ParentElement, Styled, div, prelude::*, px};
+use gpui::{App, Entity, FocusHandle, ParentElement, Styled, div, prelude::*, px};
 
 use crate::widgets::Theme;
 
@@ -40,7 +40,7 @@ impl TextField {
     /// The filled input box: click to focus, keystrokes while focused edit
     /// the text. The owning view must re-render on change (the text entity
     /// notifies, and views read it through [`TextField::value`]).
-    pub fn view(&self, theme: &Theme, cx: &mut App) -> Div {
+    pub fn view(&self, theme: &Theme, cx: &mut App) -> impl gpui::IntoElement {
         let text = self.value(cx);
         let shown = if text.is_empty() {
             self.placeholder.clone()
