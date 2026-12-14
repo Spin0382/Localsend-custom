@@ -313,6 +313,10 @@ impl AppState {
                 self.receive = None;
                 self.receive_cancelled = false;
             }
+            NetworkEvent::Paired(fingerprint) => {
+                // Pairing is persisted here, on the app's own storage.
+                self.storage.add_paired(&fingerprint);
+            }
             NetworkEvent::ManualDevice(device) => {
                 self.manual_device = Some(device);
             }
@@ -561,14 +565,31 @@ impl AppState {
         self.patch_settings(|s| s.destination = None, cx);
     }
 
-    /// Applies a settings change, persists it and restarts the network with
-    /// the new snapshot (port, PIN, encryption, destination and the other
-    /// server settings are fixed at start, like in the Flutter app).
+    /// Applies a settings change and persists it. Only fields fixed at
+    /// server/discovery start (port, PIN, encryption, alias, ...) restart
+    /// the network with the new snapshot; the rest are read live by the app.
     pub fn patch_settings(&mut self, patch: impl FnOnce(&mut Settings), cx: &mut Context<Self>) {
+        let before = self.storage.settings().clone();
         patch(self.storage.settings_mut());
         self.storage.save();
-        self.send_cmd(NetCommand::Restart(self.storage.clone()));
-        self.pending = None;
+        let after = self.storage.settings();
+        let restart = before.port != after.port
+            || before.pin != after.pin
+            || before.encryption != after.encryption
+            || before.multicast_group != after.multicast_group
+            || before.verify_checksums != after.verify_checksums
+            || before.quick_save != after.quick_save
+            || before.destination != after.destination
+            || before.network_whitelist != after.network_whitelist
+            || before.network_blacklist != after.network_blacklist
+            || before.device_model != after.device_model
+            || before.discovery_timeout_ms != after.discovery_timeout_ms
+            || before.share_via_link_auto_accept != after.share_via_link_auto_accept
+            || before.alias != after.alias;
+        if restart {
+            self.send_cmd(NetCommand::Restart(self.storage.clone()));
+            self.pending = None;
+        }
         cx.notify();
     }
 

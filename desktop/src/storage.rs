@@ -228,13 +228,20 @@ impl Storage {
             Err(err) => return Err(err).context("Could not read desktop.json"),
         };
         let (cert_pem, key_pem, fingerprint) = load_or_generate_identity(&dir)?;
-        Ok(Self {
+        let mut storage = Self {
             dir,
             store,
             fingerprint,
             cert_pem,
             key_pem,
-        })
+        };
+        // A missing alias is generated once and persisted, so the device
+        // keeps the same name across restarts.
+        if storage.store.settings.alias.is_none() {
+            storage.store.settings.alias = Some(random_alias());
+            storage.save();
+        }
+        Ok(storage)
     }
 
     pub fn settings(&self) -> &Settings {
@@ -322,11 +329,8 @@ impl Storage {
     }
 
     pub fn alias(&self) -> String {
-        self.store
-            .settings
-            .alias
-            .clone()
-            .unwrap_or_else(random_alias)
+        // Generated and persisted by `load`/`fallback`; never invented here.
+        self.store.settings.alias.clone().unwrap_or_default()
     }
 
     pub fn device_type(&self) -> Option<DeviceType> {
@@ -421,13 +425,16 @@ impl Storage {
 /// read: the app still runs and can transfer, it just cannot reload settings.
 pub fn fallback() -> Storage {
     let cert = localsend::crypto::cert::generate_self_signed().expect("RSA key generation");
-    Storage {
+    let mut storage = Storage {
         dir: std::env::temp_dir(),
         store: Store::default(),
         fingerprint: cert.fingerprint,
         cert_pem: cert.certificate_pem,
         key_pem: cert.private_key_pem,
-    }
+    };
+    storage.store.settings.alias = Some(random_alias());
+    storage.save();
+    storage
 }
 
 impl Storage {

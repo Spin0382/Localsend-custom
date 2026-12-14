@@ -131,8 +131,9 @@ pub enum Answer {
     AcceptAndPair,
 }
 
-/// A slot the server loop polls for answers.
-pub type AnswerSlot = Arc<std::sync::Mutex<Option<Answer>>>;
+/// A slot the server loop polls for answers: (session id, answer), so a
+/// late answer cannot be consumed by the next request.
+pub type AnswerSlot = Arc<std::sync::Mutex<Option<(String, Answer)>>>;
 
 /// What the UI reacts to. The receive lifecycle is also mirrored in the
 /// shared snapshots for rendering; these events only signal changes.
@@ -155,6 +156,9 @@ pub enum NetworkEvent {
         session_id: String,
         cancelled: bool,
     },
+    /// A verified sender was accepted and paired; the app persists it on
+    /// its own `Storage`.
+    Paired(String),
     /// A message request: the text is the whole request.
     Message {
         alias: String,
@@ -294,6 +298,18 @@ impl Network {
     pub async fn start(&mut self, storage: &Storage) -> anyhow::Result<()> {
         self.current = Some(storage.clone());
         self.start_server(storage).await?;
+        self.start_discovery(storage).await;
+        self.refresh(
+            &storage.settings().favorites.clone(),
+            storage.settings().port,
+        );
+        Ok(())
+    }
+
+    /// Creates discovery with the given storage: the multicast device
+    /// (alias, port, protocol) and the interface filter are captured here,
+    /// so a settings change needs a fresh discovery.
+    async fn start_discovery(&mut self, storage: &Storage) {
         let settings = storage.settings();
         let (discovery_tx, mut discovery_rx) = mpsc::channel::<DiscoveryEvent>(64);
         let (discovery_stop, discovery_stop_rx) = oneshot::channel::<()>();
@@ -362,11 +378,27 @@ impl Network {
                 }
             }
         });
-        self.refresh(&settings.favorites.clone(), settings.port);
-        Ok(())
+    }
+
+    async fn stop_discovery(&mut self) {
+        if let Some(stop) = self.discovery_stop.take() {
+            let _ = stop.send(());
+        }
+        if let Some(discovery) = self.discovery.take() {
+            let _ = tokio::time::timeout(Duration::from_secs(1), discovery.wait_stopped()).await;
+        }
+    }
+
+    /// Drops the pending card, the receive snapshot and any unconsumed
+    /// answer, so nothing from a previous server leaks into the next one.
+    fn clear_session_state(&self) {
+        *self.shared.pending.lock().unwrap() = None;
+        *self.shared.receive.lock().unwrap() = None;
+        *self.answer.lock().unwrap() = None;
     }
 
     async fn start_server(&mut self, storage: &Storage) -> anyhow::Result<()> {
+        self.clear_session_state();
         let settings = storage.settings();
         let (web_config, web_rx) = self.web_config();
         let (server_tx, mut server_rx) = mpsc::channel::<ServerEventV2>(16);
@@ -430,10 +462,19 @@ impl Network {
     }
 
     /// Port, PIN and encryption mode are fixed at start: changing them restarts.
+    /// Discovery captures the multicast device and filters too, so it is
+    /// stopped and recreated with the new storage.
     pub async fn restart_server(&mut self, storage: &Storage) -> anyhow::Result<()> {
         self.current = Some(storage.clone());
+        self.stop_discovery().await;
         self.stop_server().await;
-        self.start_server(storage).await
+        self.start_server(storage).await?;
+        self.start_discovery(storage).await;
+        self.refresh(
+            &storage.settings().favorites.clone(),
+            storage.settings().port,
+        );
+        Ok(())
     }
 
     async fn stop_server(&mut self) {
@@ -443,6 +484,7 @@ impl Network {
         if let Some(server) = self.server.take() {
             let _ = tokio::time::timeout(Duration::from_secs(1), server.wait_stopped()).await;
         }
+        self.clear_session_state();
         self.emit(NetworkEvent::Receiving {
             running: false,
             port: 0,
@@ -452,12 +494,7 @@ impl Network {
 
     pub async fn shutdown(&mut self) {
         self.stop_server().await;
-        if let Some(stop) = self.discovery_stop.take() {
-            let _ = stop.send(());
-        }
-        if let Some(discovery) = self.discovery.take() {
-            let _ = tokio::time::timeout(Duration::from_secs(1), discovery.wait_stopped()).await;
-        }
+        self.stop_discovery().await;
     }
 
     pub fn is_running(&self) -> bool {
@@ -523,13 +560,11 @@ impl Network {
     /// Hands the user's decision to the server loop. `Answer::Accept` with an
     /// empty set means "everything offered".
     pub fn answer(&self, answer: Answer) {
+        let mut pending = self.shared.pending.lock().unwrap();
+        let session_id = pending.as_ref().map(|request| request.session_id.clone());
         let answer = match answer {
             Answer::Accept(ids) if ids.is_empty() => {
-                let offered = self
-                    .shared
-                    .pending
-                    .lock()
-                    .unwrap()
+                let offered = pending
                     .as_ref()
                     .map(|request| request.files.iter().map(|(id, _)| id.clone()).collect())
                     .unwrap_or_default();
@@ -537,8 +572,14 @@ impl Network {
             }
             other => other,
         };
-        *self.shared.pending.lock().unwrap() = None;
-        *self.answer.lock().unwrap() = Some(answer);
+        *pending = None;
+        drop(pending);
+        // Tag the answer with its session: a late answer must not be
+        // consumed by the next request, and with no pending request there
+        // is nothing to answer.
+        if let Some(session_id) = session_id {
+            *self.answer.lock().unwrap() = Some((session_id, answer));
+        }
     }
 
     /// Stops the receive session locally and tells the sender.
@@ -700,8 +741,14 @@ impl Network {
                                 if decision_tx.is_closed() {
                                     break None;
                                 }
-                                let taken =
-                                    answer2.lock().unwrap().filter(|(id, _)| *id == session2);
+                                let taken = {
+                                    let mut slot = answer2.lock().unwrap();
+                                    if slot.as_ref().is_some_and(|(id, _)| *id == session2) {
+                                        slot.take()
+                                    } else {
+                                        None
+                                    }
+                                };
                                 if taken.is_some() {
                                     break taken;
                                 }
@@ -893,7 +940,8 @@ impl ServerLoop {
         if decision_tx.is_closed() {
             return;
         }
-        let verified = sender_fingerprint.is_some();
+        // With encryption off the fingerprint is only self-reported.
+        let verified = sender_fingerprint.is_some() && self.storage.settings().encryption;
         let paired = verified
             && sender_fingerprint
                 .as_deref()
@@ -951,7 +999,6 @@ impl ServerLoop {
         let pending = Arc::clone(&self.pending);
         let net_tx = self.net_tx.clone();
         let receive = Arc::clone(&self.receive);
-        let mut storage = self.storage.clone();
         let session_for_state = request.session_id.clone();
         let alias_for_state = request.alias.clone();
         let files_for_state = request.files.clone();
@@ -961,19 +1008,40 @@ impl ServerLoop {
                 if decision_tx.is_closed() {
                     break None;
                 }
-                if let Some(decision) = answer.lock().unwrap().take() {
-                    break Some(decision);
+                // Only consume an answer tagged with this session.
+                let taken = {
+                    let mut slot = answer.lock().unwrap();
+                    if slot
+                        .as_ref()
+                        .is_some_and(|(id, _)| id == &session_for_state)
+                    {
+                        slot.take().map(|(_, decision)| decision)
+                    } else {
+                        None
+                    }
+                };
+                if taken.is_some() {
+                    break taken;
                 }
                 tokio::time::sleep(Duration::from_millis(50)).await;
             };
-            *pending.lock().unwrap() = None;
+            // A newer request may already own the pending slot.
+            {
+                let mut pending = pending.lock().unwrap();
+                if pending
+                    .as_ref()
+                    .is_some_and(|p| p.session_id == session_for_state)
+                {
+                    *pending = None;
+                }
+            }
             let Some(decision) = decision else {
                 let _ = net_tx.send(NetworkEvent::Pending(None));
                 return;
             };
             let (ids, pair, renames) = match decision {
                 Answer::Decline => {
-                    // Dropping the responder is how a request is declined.
+                    let _ = decision_tx.send(PrepareUploadDecisionV2::Decline);
                     return;
                 }
                 Answer::Accept(chosen) => (chosen, false, HashMap::new()),
@@ -996,23 +1064,28 @@ impl ServerLoop {
                     (id, file)
                 })
                 .collect::<Vec<(String, FileDto)>>();
-            let _ = decision_tx.send(PrepareUploadDecisionV2::Accept(ids));
-            if pair && let Some(fingerprint) = pairable {
-                storage.add_paired(&fingerprint);
+            // No receive state (and no pairing) if the sender is gone.
+            if decision_tx
+                .send(PrepareUploadDecisionV2::Accept(ids))
+                .is_ok()
+            {
+                if pair && let Some(fingerprint) = pairable {
+                    let _ = net_tx.send(NetworkEvent::Paired(fingerprint));
+                }
+                *receive.lock().unwrap() = Some(ReceiveState {
+                    session_id: session_for_state.clone(),
+                    alias: alias_for_state,
+                    progress: ReceiveProgress {
+                        files: files_for_state,
+                        ..Default::default()
+                    },
+                    started: Instant::now(),
+                });
+                let _ = net_tx.send(NetworkEvent::Pending(None));
+                let _ = net_tx.send(NetworkEvent::ReceiveStarted {
+                    session_id: session_for_state,
+                });
             }
-            *receive.lock().unwrap() = Some(ReceiveState {
-                session_id: session_for_state.clone(),
-                alias: alias_for_state,
-                progress: ReceiveProgress {
-                    files: files_for_state,
-                    ..Default::default()
-                },
-                started: Instant::now(),
-            });
-            let _ = net_tx.send(NetworkEvent::Pending(None));
-            let _ = net_tx.send(NetworkEvent::ReceiveStarted {
-                session_id: session_for_state,
-            });
         });
     }
 
@@ -1479,13 +1552,10 @@ pub async fn run_commands(
                 current = Some(storage);
             }
             NetCommand::Restart(storage) => {
+                // restart_server recreates discovery and refreshes it.
                 if let Err(err) = network.restart_server(&storage).await {
                     network.emit(NetworkEvent::Log(format!("{err:#}")));
                 }
-                network.refresh(
-                    &storage.settings().favorites.clone(),
-                    storage.settings().port,
-                );
                 current = Some(storage);
             }
             NetCommand::Answer(answer) => network.answer(answer),
