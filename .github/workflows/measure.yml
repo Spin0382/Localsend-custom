@@ -20,7 +20,7 @@ jobs:
       - name: Install X and GL tooling
         run: |
           sudo apt-get update
-          sudo apt-get install -y xvfb xdotool wmctrl libegl1 libgl1 libglx-mesa0 libgl1-mesa-dri libgtk-3-0 libayatana-appindicator3-1
+          sudo apt-get install -y xvfb xdotool wmctrl libegl1 libgles2 libgl1 libglx-mesa0 libgl1-mesa-dri libgtk-3-0 libayatana-appindicator3-1
 
       - name: Download the two probe builds
         env:
