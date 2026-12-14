@@ -7,7 +7,7 @@ use crate::icons;
 use crate::theme::{self, text};
 use crate::widgets::{self, Theme};
 
-pub fn render(theme: &Theme, state: &State, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+pub fn render(theme: Theme, state: &State, _window: &mut Window, cx: &mut App) -> impl IntoElement {
     let snapshot = state.read(cx);
     let colors = theme.colors;
     let peers: Vec<Peer> = snapshot.peers.clone();

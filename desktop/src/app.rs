@@ -12,12 +12,13 @@ use localsend::discovery::{self, DiscoveryConfig, DiscoveryEvent, DiscoveryHandl
 use localsend::http::server::internal::InternalEvent;
 use localsend::http::server::v2::{PrepareUploadDecisionV2, ServerEventV2};
 use localsend::http::server::web::WebConfig;
-use localsend::http::server::{self, InternalConfig, ServerConfigV2, TlsConfig};
+use localsend::http::server::internal::InternalConfig;
+use localsend::http::server::{self, ServerConfigV2, TlsConfig};
 use localsend::model::discovery::{DeviceType, ProtocolType, PROTOCOL_VERSION_V2};
 use localsend::multicast::{self, MulticastDevice};
 use tokio::sync::{mpsc, oneshot};
 
-use crate::storage::{Settings, Storage};
+use crate::storage::{self as storage_file, Settings, Storage};
 
 /// A peer as the Send tab lists it.
 #[derive(Clone, Debug)]
@@ -58,7 +59,7 @@ impl AppState {
             Ok(storage) => storage,
             Err(err) => {
                 eprintln!("Could not load the settings: {err:#}");
-                Storage::fallback()
+                storage_file::fallback()
             }
         };
         let mut state = Self {
@@ -272,6 +273,6 @@ impl AppState {
 pub type State = Entity<AppState>;
 
 /// Creates the state entity for the root view.
-pub fn start(cx: &mut App) -> State {
+pub fn start(cx: &mut gpui::App) -> State {
     cx.new(AppState::new)
 }

@@ -36,7 +36,7 @@ fn row(label: &str, value: &str) -> impl IntoElement {
         .child(value.to_string())
 }
 
-pub fn render(theme: &Theme, state: &State, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+pub fn render(theme: Theme, state: &State, _window: &mut Window, cx: &mut App) -> impl IntoElement {
     let snapshot = state.read(cx);
     let settings = snapshot.storage.settings().clone();
     let colors = theme.colors;

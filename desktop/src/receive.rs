@@ -8,13 +8,12 @@ use crate::icons;
 use crate::logo;
 use crate::theme::{self, text};
 use crate::widgets::{self, Theme};
+use gpui::AnimationExt;
 
 /// The rotating logo of the Receive tab.
-pub fn logo_with_spin(theme: &Theme) -> impl IntoElement {
-    div()
-        .size(px(200.))
-        .child(gpui::svg().data(logo::LOGO_BYTES))
-        .with_animation(
+pub fn logo_with_spin(theme: Theme) -> impl IntoElement {
+    div().size(px(200.)).child(
+        gpui::svg().data(logo::LOGO_BYTES).with_animation(
             "logo-spin",
             gpui::Animation::new(std::time::Duration::from_secs(15)).repeat(),
             |el, delta| {
@@ -22,12 +21,13 @@ pub fn logo_with_spin(theme: &Theme) -> impl IntoElement {
                     delta * std::f32::consts::TAU,
                 )))
             },
-        )
-        .text_color(theme.colors.primary)
+        ),
+    )
+    .text_color(theme.colors.primary)
 }
 
 /// The whole tab.
-pub fn render(theme: &Theme, state: &State, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+pub fn render(theme: Theme, state: &State, _window: &mut Window, cx: &mut App) -> impl IntoElement {
     let snapshot = state.read(cx);
     let colors = theme.colors;
     let alias = snapshot.alias();

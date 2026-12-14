@@ -1,0 +1,51 @@
+name: Desktop (GPUI) check
+
+# The Flutter app's CI runs on main only. The GPUI desktop crate lives on its
+# own branch and has never been compiled, so this is its only feedback loop.
+on:
+  workflow_dispatch:
+  push:
+    branches: [gpui-fast-clone]
+    paths:
+      - "desktop/**"
+      - "packages/core/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/desktop.yml"
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      # gpui-fast links X11, Wayland and xkbcommon on Linux through pkg-config.
+      - name: System libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libwayland-dev \
+            libxcb1-dev libxcb-randr0-dev libxcb-record0-dev libxcb-shm0-dev \
+            libxcb-xfixes0-dev libxcb-shape0-dev libxcb-xkb-dev libxcb-sync-dev \
+            libxcb-present-dev libxcb-composite0-dev libxcb-damage0-dev libxcb-glx0-dev \
+            libfontconfig-dev libfreetype-dev \
+            libasound2-dev libpulse-dev \
+            libvulkan-dev \
+            libssl-dev
+
+      - name: Setup Rust
+        run: rustup toolchain install --profile minimal
+
+      - name: Cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "."
+
+      - name: Check (desktop)
+        run: cargo check --package localsend-desktop --message-format short
+
+      - name: Clippy (desktop)
+        run: cargo clippy --package localsend-desktop --message-format short

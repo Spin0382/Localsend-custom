@@ -157,13 +157,14 @@ pub struct HistoryEntry {
 }
 
 /// The persisted file as a whole.
-#[derive(Serialize, Deserialize, Default)]
+#[derive(Clone, Serialize, Deserialize, Default)]
 struct Store {
     settings: Settings,
     /// Paired favorite fingerprints: their transfers are accepted without asking.
     paired: Vec<String>,
 }
 
+#[derive(Clone)]
 pub struct Storage {
     dir: PathBuf,
     store: Store,
@@ -223,6 +224,32 @@ impl Storage {
             cert: self.cert_pem.clone(),
             private_key: self.key_pem.clone(),
         }
+    }
+
+    pub fn cert_pem(&self) -> &str {
+        &self.cert_pem
+    }
+
+    pub fn key_pem(&self) -> &str {
+        &self.key_pem
+    }
+
+    /// Appends a finished receive to the history, newest first.
+    pub fn push_history(&mut self, entries: Vec<HistoryEntry>) {
+        let mut history = entries;
+        history.extend(std::mem::take(&mut self.store.settings.history));
+        history.truncate(1000);
+        self.store.settings.history = history;
+        self.save();
+    }
+
+    pub fn add_favorite(&mut self, favorite: Favorite) {
+        self.store
+            .settings
+            .favorites
+            .retain(|f| !f.fingerprint.eq_ignore_ascii_case(&favorite.fingerprint));
+        self.store.settings.favorites.push(favorite);
+        self.save();
     }
 
     pub fn alias(&self) -> String {
