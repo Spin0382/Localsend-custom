@@ -108,16 +108,30 @@ impl Render for Root {
             )
             .into_any_element(),
             None => match tab {
-                Tab::Receive => {
-                    receive::render(current.clone_for_render(), &self.state, window, cx)
-                        .into_any_element()
-                }
-                Tab::Send => send::render(current.clone_for_render(), &self.state, window, cx)
-                    .into_any_element(),
-                Tab::Settings => {
-                    settings::render(current.clone_for_render(), &self.state, window, cx)
-                        .into_any_element()
-                }
+                Tab::Receive => receive::render(
+                    current.clone_for_render(),
+                    &self.state,
+                    &entity_drop,
+                    window,
+                    cx,
+                )
+                .into_any_element(),
+                Tab::Send => send::render(
+                    current.clone_for_render(),
+                    &self.state,
+                    &entity_drop,
+                    window,
+                    cx,
+                )
+                .into_any_element(),
+                Tab::Settings => settings::render(
+                    current.clone_for_render(),
+                    &self.state,
+                    &entity_drop,
+                    window,
+                    cx,
+                )
+                .into_any_element(),
             },
         };
 

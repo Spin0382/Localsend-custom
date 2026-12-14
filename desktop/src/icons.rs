@@ -48,6 +48,8 @@ pub const CONTENT_COPY: char = '\u{e190}';
 pub const BLOCK: char = '\u{e0e1}';
 pub const WIFI: char = '\u{e6e7}';
 
+pub const LINK: char = '\u{e380}';
+
 pub fn file_icon(mime: Option<&str>) -> char {
     let mime = mime.unwrap_or_default();
     if mime.starts_with("image/") {
