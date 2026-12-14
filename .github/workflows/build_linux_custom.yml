@@ -49,7 +49,7 @@ jobs:
         run: tar -czf Localsend-custom-linux-x86_64.tar.gz -C app/build/linux/x64/release/bundle .
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: Localsend-custom-linux-x86_64
           path: Localsend-custom-linux-x86_64.tar.gz
