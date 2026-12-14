@@ -403,6 +403,11 @@ impl Network {
         let (web_config, web_rx) = self.web_config();
         let (server_tx, mut server_rx) = mpsc::channel::<ServerEventV2>(16);
         let (server_stop, server_stop_rx) = oneshot::channel::<()>();
+        // Extract the PIN first: a guard temporary here would live across the await.
+        let pin = match &*self.web_choice.lock().unwrap() {
+            WebChoice::Upload { pin } => pin.clone(),
+            _ => settings.pin.clone(),
+        };
         let server = start_with_port(
             settings.port,
             if settings.encryption {
@@ -413,10 +418,7 @@ impl Network {
             storage.client_info(),
             None,
             Some(ServerConfigV2 {
-                pin: match &*self.web_choice.lock().unwrap() {
-                    WebChoice::Upload { pin } => pin.clone(),
-                    _ => settings.pin.clone(),
-                },
+                pin,
                 verify_checksums: settings.verify_checksums,
                 event_tx: server_tx,
             }),
