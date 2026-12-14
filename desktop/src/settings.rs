@@ -7,7 +7,7 @@ use crate::storage::{QuickSaveMode, SendMode};
 use crate::theme::{self, text};
 use crate::widgets::{self, Theme};
 
-fn section(theme: &Theme, title: &str, entries: Vec<gpui::AnyElement>) -> impl IntoElement {
+fn section(theme: &Theme, title: &str, entries: Vec<gpui::Div>) -> impl IntoElement {
     let colors = theme.colors;
     let theme = &theme;
     let mut column = div().flex().flex_col().gap(px(4.));
@@ -48,9 +48,9 @@ pub fn render(theme: Theme, state: &State, _window: &mut Window, cx: &mut App) -
         theme,
         "General",
         vec![
-            row("Device name", &alias).into_any_element(),
-            row("Theme", &format!("{:?}", settings.theme)).into_any_element(),
-            row("Color", &format!("{:?}", settings.color_mode)).into_any_element(),
+            row("Device name", &alias),
+            row("Theme", &format!("{:?}", settings.theme)),
+            row("Color", &format!("{:?}", settings.color_mode)),
         ],
     );
 
@@ -58,9 +58,9 @@ pub fn render(theme: Theme, state: &State, _window: &mut Window, cx: &mut App) -
         theme,
         "Receive",
         vec![
-            row("Quick save", &format!("{:?}", settings.quick_save)).into_any_element(),
+            row("Quick save", &format!("{:?}", settings.quick_save)),
             row("Destination", &settings.destination.as_deref().map(|p| p.display().to_string()).unwrap_or_else(|| "Downloads".into()))
-                .into_any_element(),
+                ,
         ],
     );
 
@@ -68,9 +68,9 @@ pub fn render(theme: Theme, state: &State, _window: &mut Window, cx: &mut App) -
         theme,
         "Transfer",
         vec![
-            row("Send mode", &format!("{:?}", settings.send_mode)).into_any_element(),
-            row("Checksums", if settings.verify_checksums { "on" } else { "off" }).into_any_element(),
-            row("Encryption", if settings.encryption { "on" } else { "off" }).into_any_element(),
+            row("Send mode", &format!("{:?}", settings.send_mode)),
+            row("Checksums", if settings.verify_checksums { "on" } else { "off" }),
+            row("Encryption", if settings.encryption { "on" } else { "off" }),
         ],
     );
 
@@ -78,8 +78,8 @@ pub fn render(theme: Theme, state: &State, _window: &mut Window, cx: &mut App) -
         theme,
         "Network",
         vec![
-            row("Port", &settings.port.to_string()).into_any_element(),
-            row("Multicast group", settings.multicast_group.as_deref().unwrap_or("224.0.0.167")).into_any_element(),
+            row("Port", &settings.port.to_string()),
+            row("Multicast group", settings.multicast_group.as_deref().unwrap_or("224.0.0.167")),
         ],
     );
 
