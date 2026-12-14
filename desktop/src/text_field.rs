@@ -42,6 +42,7 @@ impl TextField {
     /// notifies, and views read it through [`TextField::value`]).
     pub fn view(&self, theme: &Theme, cx: &mut App) -> impl gpui::IntoElement {
         let text = self.value(cx);
+        let muted = text.is_empty();
         let shown = if text.is_empty() {
             self.placeholder.clone()
         } else if self.obscure {
@@ -49,7 +50,6 @@ impl TextField {
         } else {
             SharedString::from(text)
         };
-        let muted = text.is_empty();
         let for_keys = self.clone();
         let for_click = self.clone();
         div()
