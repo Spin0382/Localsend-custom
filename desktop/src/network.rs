@@ -13,7 +13,7 @@ use bytes::Bytes;
 use futures_util::StreamExt;
 use localsend::discovery::{
     DEFAULT_DISCOVERY_TIMEOUT, DeviceChannel, DeviceIdentity, DiscoveryConfig, DiscoveryEvent,
-    DiscoveryHandle, HttpChannel, ProtocolType, StatefulDevice,
+    DiscoveryHandle, HttpChannel, StatefulDevice,
 };
 use localsend::http::client::ClientError;
 use localsend::http::client::v2::LsHttpClientV2;
@@ -23,6 +23,7 @@ use localsend::http::server::v2::{PrepareUploadDecisionV2, ServerEventV2, Sessio
 use localsend::http::server::web::{WebConfig, WebMode};
 use localsend::http::server::{ServerConfigV2, ServerHandle, start_with_port};
 use localsend::model::discovery::DeviceType;
+use localsend::model::discovery::ProtocolType;
 use localsend::model::transfer::{FileContent, FileDto, FileMetadata};
 use localsend::multicast::{DEFAULT_MULTICAST_GROUP, DEFAULT_MULTICAST_GROUP_V6, DEFAULT_PORT};
 use localsend::util::error::ErrorChain;
@@ -271,6 +272,7 @@ impl Network {
         if let Some(err) = discovery.multicast_error() {
             self.emit(NetworkEvent::Log(format!("Multicast unavailable: {err:#}")));
         }
+        let discovery = Arc::new(discovery);
         self.discovery = Some(Arc::clone(&discovery));
         self.discovery_stop = Some(discovery_stop);
 

@@ -113,9 +113,10 @@ impl AppState {
                 let alive = this
                     .update(cx, |state, cx| {
                         state.refresh_snapshots();
-                        if drained {
-                            cx.notify();
-                        }
+                        // Always re-render: the tick also carries progress
+                        // and text edits, which notify other entities.
+                        let _ = drained;
+                        cx.notify();
                     })
                     .is_ok();
                 if !alive {
@@ -311,7 +312,7 @@ impl AppState {
     fn pick_paths(&mut self, options: PathPromptOptions, cx: &mut Context<Self>) {
         let rx = cx.prompt_for_paths(options);
         cx.spawn(async move |this, cx| {
-            if let Ok(Some(paths)) = rx.await {
+            if let Ok(Ok(Some(paths))) = rx.await {
                 let _ = this.update(cx, |state, cx| {
                     for path in paths {
                         if !state.selected.contains(&path) {
@@ -414,7 +415,7 @@ impl AppState {
             prompt: Some("Save received files to".into()),
         });
         cx.spawn(async move |this, cx| {
-            if let Ok(Some(mut paths)) = rx.await
+            if let Ok(Ok(Some(mut paths))) = rx.await
                 && let Some(path) = paths.pop()
             {
                 let _ = this.update(cx, |state, cx| {

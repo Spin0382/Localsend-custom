@@ -52,7 +52,7 @@ fn row(theme: &Theme, label: &str, value: &str) -> gpui::AnyElement {
 }
 
 /// One option row: the label and a button per choice, the active one filled.
-fn choices<T: Copy + PartialEq>(
+fn choices<T: Copy + PartialEq + 'static>(
     theme: &Theme,
     state: &State,
     label: &str,

@@ -60,7 +60,8 @@ enum Tab {
 impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let current = theme_for(cx, &self.state);
-        cx.set_reduce_motion(!self.state.read(cx).storage.settings().animations);
+        let animations = self.state.read(cx).storage.settings().animations;
+        cx.set_reduce_motion(!animations);
         let c = current.colors;
         let theme = &current;
         let tab = self.tab;

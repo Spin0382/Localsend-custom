@@ -17,6 +17,7 @@ pub fn render(theme: Theme, state: &State, _window: &mut Window, cx: &mut App) -
     let selected_bytes = snapshot.selected_bytes;
     let sending = snapshot.sending.clone();
     let scanning = snapshot.scanning;
+    let text_field = snapshot.text_field.clone();
     let log = snapshot
         .log
         .iter()
@@ -198,7 +199,7 @@ pub fn render(theme: Theme, state: &State, _window: &mut Window, cx: &mut App) -
                 .items_center()
                 .gap(px(8.))
                 .child(theme.icon(icons::NOTES, colors.on_surface, 24.))
-                .child(snapshot.text_field.view(theme, cx)),
+                .child(text_field.view(theme, cx)),
         )
         .child(
             div()

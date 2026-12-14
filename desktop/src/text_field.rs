@@ -3,7 +3,7 @@
 //! keystrokes appended through the window's input handler (IME and key repeat included).
 
 use gpui::SharedString;
-use gpui::{App, Div, Entity, FocusHandle, IntoElement, ParentElement, Styled, prelude::*, px};
+use gpui::{App, Div, Entity, FocusHandle, ParentElement, Styled, div, prelude::*, px};
 
 use crate::widgets::Theme;
 
@@ -64,7 +64,7 @@ impl TextField {
             .cursor_text()
             .on_key_down(move |event, _window, cx| {
                 if for_keys.key_down(&event.keystroke, cx) {
-                    cx.notify();
+                    cx.notify(for_keys.text.entity_id());
                 }
             })
             .on_click(move |_, window, cx| {
