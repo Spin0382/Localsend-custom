@@ -14,7 +14,8 @@ def frames(path):
     with open(path) as f:
         for line in f:
             p = line.split()
-            if len(p) == 5 and p[0] == "frame":
+            # The probe writes: frame <buildMs> <rasterMs> <totalMs>
+            if len(p) == 4 and p[0] == "frame":
                 rows.append((float(p[1]), float(p[2]), float(p[3])))
     return rows
 
