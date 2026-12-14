@@ -1,0 +1,36 @@
+name: Debug xvfb
+
+on:
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  debug:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install X tooling
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xdotool libgtk-3-0 libayatana-appindicator3-1
+      - name: Download build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download 49211370695 --repo "${{ github.repository }}" -n Localsend-fixed
+          mkdir -p fixed
+          tar -xzf Localsend-fixed/Localsend-fixed.tar.gz -C fixed
+      - name: Run and capture
+        run: |
+          Xvfb :99 -screen 0 1366x768x24 &
+          sleep 2
+          export DISPLAY=:99
+          echo "--- try run ---"
+          timeout 15 ./fixed/localsend_app > run.out 2>&1 || echo "exit=$?"
+          tail -40 run.out
+          echo "--- windows ---"
+          xdotool search --name "LocalSend" || true
+          wmctrl -l || true
