@@ -81,6 +81,9 @@ class RotatingWidgetState extends State<RotatingWidget> with SingleTickerProvide
   @override
   Widget build(BuildContext context) {
     // The ticker only updates this transform. The boundary keeps the child raster, so a tick never repaints it.
-    return RotationTransition(turns: _turns, child: RepaintBoundary(child: widget.child));
+    return RotationTransition(
+      turns: _turns,
+      child: RepaintBoundary(child: widget.child),
+    );
   }
 }
