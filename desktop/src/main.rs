@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use gpui::{
     Animation, AnimationExt, App, Bounds, Context, IntoElement, ParentElement, Render, SharedString, Styled,
-    Transformation, Window, WindowBounds, WindowOptions, div, prelude::*, px, radians, svg,
+    Transformation, Window, WindowBounds, WindowOptions, div, point, prelude::*, px, radians, size, svg,
 };
 use gpui_platform as platform;
 use widgets::Theme;
@@ -92,7 +92,7 @@ fn main() {
                 ])
                 .expect("bundled fonts are valid");
 
-            let bounds = WindowBounds::Windowed(Bounds::new(px(0.), px(0.), px(400.), px(500.)));
+            let bounds = WindowBounds::Windowed(Bounds::new(point(px(0.), px(0.)), size(px(400.), px(500.))));
             cx.open_window(
                 WindowOptions {
                     window_bounds: Some(bounds),
@@ -101,7 +101,7 @@ fn main() {
                 |_window, cx| {
                     cx.new(|_| Root {
                         theme: Theme {
-                            colors: theme::light(),
+                            colors: theme::palette_light(),
                             font: SharedString::from("Noto Sans"),
                             icon_font: SharedString::from("Material Icons"),
                         },

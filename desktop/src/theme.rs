@@ -34,7 +34,7 @@ pub struct Colors {
     pub scrim: Rgba,
 }
 
-pub fn light() -> Colors {
+pub fn palette_light() -> Colors {
     Colors {
     brightness_dark: false,
     primary: rgb(0x006a60),
@@ -64,7 +64,7 @@ pub fn light() -> Colors {
     }
 }
 
-pub fn dark() -> Colors {
+pub fn palette_dark() -> Colors {
     Colors {
     brightness_dark: true,
     primary: rgb(0x82d5c8),
@@ -96,7 +96,7 @@ pub fn dark() -> Colors {
 
 impl Colors {
     pub fn new(dark: bool) -> Self {
-        if dark { dark() } else { light() }
+        if dark { palette_dark() } else { palette_light() }
     }
 
     /// The logo color: the app tints `LocalSendLogo` with the theme primary.
