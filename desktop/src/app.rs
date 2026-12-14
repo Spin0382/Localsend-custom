@@ -328,7 +328,7 @@ impl AppState {
     }
 
     fn recalc_selected(&mut self) {
-        self.selected_bytes = self.selected.iter().map(|path| tree_size(path)).sum();
+        self.selected_bytes = self.selected.iter().map(tree_size).sum();
     }
 
     pub fn clear_selected(&mut self, cx: &mut Context<Self>) {

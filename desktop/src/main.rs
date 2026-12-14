@@ -1,5 +1,7 @@
 //! LocalSend desktop on GPUI (gpui-fast): the same core crate as the Flutter app.
 
+#![allow(dead_code)]
+
 mod app;
 mod icons;
 mod logo;

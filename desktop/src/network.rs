@@ -734,10 +734,8 @@ impl ServerLoop {
                 ),
             };
             let _ = decision_tx.send(PrepareUploadDecisionV2::Accept(ids));
-            if pair {
-                if let Some(fingerprint) = pairable {
-                    storage.add_paired(&fingerprint);
-                }
+            if pair && let Some(fingerprint) = pairable {
+                storage.add_paired(&fingerprint);
             }
             *receive.lock().unwrap() = Some(ReceiveState {
                 session_id: session_for_state.clone(),
@@ -974,10 +972,10 @@ async fn send_inner(
         .await;
 
     let mut dialed = None;
-    if let Some(result) = channel_outcome(&prepared) {
-        if let Some(channel) = channel.cloned() {
-            dialed = Some((device.device.fingerprint.clone(), channel, result));
-        }
+    if let Some(result) = channel_outcome(&prepared)
+        && let Some(channel) = channel.cloned()
+    {
+        dialed = Some((device.device.fingerprint.clone(), channel, result));
     }
 
     let prepared = match prepared {
