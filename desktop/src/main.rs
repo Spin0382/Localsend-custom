@@ -6,6 +6,7 @@ mod app;
 mod icons;
 mod logo;
 mod network;
+mod pages;
 mod receive;
 mod send;
 mod settings;
@@ -22,9 +23,10 @@ use gpui_platform as platform;
 use storage::{ColorMode, ThemeMode};
 use widgets::Theme;
 
-struct Root {
-    state: app::State,
+pub struct Root {
+    pub state: app::State,
     tab: Tab,
+    pub page: Option<pages::Page>,
 }
 
 /// The theme from the settings: mode picks light/dark (System follows the
@@ -94,14 +96,29 @@ impl Render for Root {
                 .child(theme.body(label, if selected { primary } else { on_surface }, 12.))
         };
 
-        let content = match tab {
-            Tab::Receive => receive::render(current.clone_for_render(), &self.state, window, cx)
-                .into_any_element(),
-            Tab::Send => {
-                send::render(current.clone_for_render(), &self.state, window, cx).into_any_element()
-            }
-            Tab::Settings => settings::render(current.clone_for_render(), &self.state, window, cx)
-                .into_any_element(),
+        let entity_drop = entity.clone();
+        let drop_state = self.state.clone();
+        let content = match &self.page {
+            Some(page) => pages::render(
+                current.clone_for_render(),
+                &self.state,
+                &entity_drop,
+                page,
+                cx,
+            )
+            .into_any_element(),
+            None => match tab {
+                Tab::Receive => {
+                    receive::render(current.clone_for_render(), &self.state, window, cx)
+                        .into_any_element()
+                }
+                Tab::Send => send::render(current.clone_for_render(), &self.state, window, cx)
+                    .into_any_element(),
+                Tab::Settings => {
+                    settings::render(current.clone_for_render(), &self.state, window, cx)
+                        .into_any_element()
+                }
+            },
         };
 
         div()
@@ -138,7 +155,20 @@ impl Render for Root {
                         tab == Tab::Settings,
                     )),
             )
-            .child(div().flex().flex_1().h_full().child(content))
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .h_full()
+                    .on_drop::<gpui::ExternalPaths>(
+                        move |paths: &gpui::ExternalPaths, _window, cx| {
+                            drop_state.update(cx, |this, cx| {
+                                this.add_paths(paths.paths().to_vec(), cx);
+                            });
+                        },
+                    )
+                    .child(content),
+            )
     }
 }
 
@@ -171,6 +201,7 @@ fn main() {
                     cx.new(|_| Root {
                         state,
                         tab: Tab::Receive,
+                        page: None,
                     })
                 },
             )

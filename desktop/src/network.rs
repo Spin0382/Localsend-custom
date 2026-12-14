@@ -12,15 +12,15 @@ use anyhow::Context;
 use bytes::Bytes;
 use futures_util::StreamExt;
 use localsend::discovery::{
-    DEFAULT_DISCOVERY_TIMEOUT, DeviceChannel, DeviceIdentity, DiscoveryConfig, DiscoveryEvent,
-    DiscoveryHandle, HttpChannel, StatefulDevice,
+    DeviceChannel, DeviceIdentity, DiscoveryConfig, DiscoveryEvent, DiscoveryHandle, HttpChannel,
+    StatefulDevice,
 };
 use localsend::http::client::ClientError;
 use localsend::http::client::v2::LsHttpClientV2;
 use localsend::http::dto_v2::{PrepareUploadRequestDtoV2, RegisterDtoV2};
 use localsend::http::server::common::save::FileUploadTarget;
 use localsend::http::server::v2::{PrepareUploadDecisionV2, ServerEventV2, SessionEndReasonV2};
-use localsend::http::server::web::{WebConfig, WebMode};
+use localsend::http::server::web::{WebConfig, WebDownloadConfig, WebDownloadEvent, WebMode};
 use localsend::http::server::{ServerConfigV2, ServerHandle, start_with_port};
 use localsend::model::discovery::DeviceType;
 use localsend::model::discovery::ProtocolType;
@@ -92,6 +92,9 @@ pub struct PendingRequest {
     pub alias: String,
     pub files: Vec<(String, FileDto)>,
     pub size: u64,
+    /// The sender's advertised model and type, for display.
+    pub device_model: Option<String>,
+    pub device_type: Option<DeviceType>,
     /// The sender's fingerprint was proven by its client certificate.
     /// Only then may the user pair with it.
     pub verified: bool,
@@ -121,6 +124,8 @@ impl ReceiveProgress {
 /// responder; the app only fills this slot.
 pub enum Answer {
     Accept(HashSet<String>),
+    /// Accept the given file ids under new names (id -> name).
+    AcceptRenamed(HashMap<String, String>),
     Decline,
     /// Accept all files and remember the (verified) sender.
     AcceptAndPair,
@@ -155,6 +160,8 @@ pub enum NetworkEvent {
         alias: String,
         text: String,
     },
+    /// A manual-address probe answered with this device.
+    ManualDevice(Device),
     SendSessionStarted {
         session_id: String,
     },
@@ -195,9 +202,36 @@ pub struct Shared {
     pub devices: Arc<std::sync::Mutex<Vec<Device>>>,
     pub receive: Arc<std::sync::Mutex<Option<ReceiveState>>>,
     pub pending: Arc<std::sync::Mutex<Option<PendingRequest>>>,
+    pub web_pending: Arc<std::sync::Mutex<Vec<WebPending>>>,
 }
 
 #[derive(Clone)]
+/// A browser asking to download the web-shared files.
+#[derive(Clone)]
+pub struct WebPending {
+    pub session_id: String,
+    pub ip: String,
+    pub user_agent: Option<String>,
+    /// `Some(true)` once accepted, `Some(false)` once declined.
+    pub accepted: Option<bool>,
+}
+
+/// What the HTTP server serves at `/`: nothing, the upload page (browsers
+/// send files to us), or the download page (browsers fetch our files).
+#[derive(Clone, Default)]
+pub enum WebChoice {
+    #[default]
+    Disabled,
+    Upload {
+        pin: Option<String>,
+    },
+    Download {
+        files: HashMap<String, FileDto>,
+        sources: HashMap<String, FileSource>,
+        pin: Option<String>,
+    },
+}
+
 pub struct ReceiveState {
     pub session_id: String,
     pub alias: String,
@@ -220,6 +254,16 @@ pub struct Network {
     send_by_peer: Arc<AtomicBool>,
     /// Session of the running send, so a receiver cancel can be matched.
     send_session: Arc<std::sync::Mutex<Option<String>>>,
+    /// The web share the server was last started with.
+    web_choice: Arc<std::sync::Mutex<WebChoice>>,
+    /// Sources for web-download file requests, by file id.
+    web_sources: Arc<std::sync::Mutex<HashMap<String, FileSource>>>,
+    /// Answers to web download requests: (session id, accept).
+    web_answer: Arc<std::sync::Mutex<Option<(String, bool)>>>,
+    /// Folder for the next receive session when set by the user.
+    receive_destination: Arc<std::sync::Mutex<Option<PathBuf>>>,
+    /// Last storage the network was started with; restarts reuse it.
+    current: Option<Storage>,
 }
 
 impl Network {
@@ -235,6 +279,11 @@ impl Network {
             send_cancel: Arc::new(std::sync::Mutex::new(None)),
             send_by_peer: Arc::new(AtomicBool::new(false)),
             send_session: Arc::new(std::sync::Mutex::new(None)),
+            web_choice: Arc::new(std::sync::Mutex::new(WebChoice::Disabled)),
+            web_sources: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            web_answer: Arc::new(std::sync::Mutex::new(None)),
+            receive_destination: Arc::new(std::sync::Mutex::new(None)),
+            current: None,
         }
     }
 
@@ -244,6 +293,7 @@ impl Network {
 
     /// Starts the HTTP server and discovery with the stored settings.
     pub async fn start(&mut self, storage: &Storage) -> anyhow::Result<()> {
+        self.current = Some(storage.clone());
         self.start_server(storage).await?;
         let settings = storage.settings();
         let (discovery_tx, mut discovery_rx) = mpsc::channel::<DiscoveryEvent>(64);
@@ -257,13 +307,13 @@ impl Network {
                     .unwrap_or(DEFAULT_MULTICAST_GROUP),
                 group_v6: Some(DEFAULT_MULTICAST_GROUP_V6),
                 port: DEFAULT_PORT,
-                interface_filter: InterfaceFilter::default(),
+                interface_filter: interface_filter(settings),
                 device: storage.multicast_device(),
                 identity: DeviceIdentity {
                     cert_pem: storage.cert_pem().to_string(),
                     private_key_pem: storage.key_pem().to_string(),
                 },
-                timeout: DEFAULT_DISCOVERY_TIMEOUT,
+                timeout: Duration::from_millis(settings.discovery_timeout_ms.max(50)),
                 event_tx: Some(discovery_tx),
             },
             discovery_stop_rx,
@@ -319,6 +369,7 @@ impl Network {
 
     async fn start_server(&mut self, storage: &Storage) -> anyhow::Result<()> {
         let settings = storage.settings();
+        let (web_config, web_rx) = self.web_config();
         let (server_tx, mut server_rx) = mpsc::channel::<ServerEventV2>(16);
         let (server_stop, server_stop_rx) = oneshot::channel::<()>();
         let server = start_with_port(
@@ -331,14 +382,14 @@ impl Network {
             storage.client_info(),
             None,
             Some(ServerConfigV2 {
-                pin: settings.pin.clone(),
+                pin: match &*self.web_choice.lock().unwrap() {
+                    WebChoice::Upload { pin } => pin.clone(),
+                    _ => settings.pin.clone(),
+                },
                 verify_checksums: settings.verify_checksums,
                 event_tx: server_tx,
             }),
-            WebConfig {
-                mode: WebMode::Disabled,
-                ..WebConfig::default()
-            },
+            web_config,
             server_stop_rx,
         )
         .await
@@ -356,6 +407,9 @@ impl Network {
             port,
             local_ips,
         });
+        if let Some(mut web_rx) = web_rx {
+            self.spawn_web_download_handler(&mut web_rx, storage);
+        }
 
         let loop_state = ServerLoop {
             net_tx: self.tx.clone(),
@@ -366,6 +420,7 @@ impl Network {
             send_cancel: Arc::clone(&self.send_cancel),
             send_by_peer: Arc::clone(&self.send_by_peer),
             send_session: Arc::clone(&self.send_session),
+            receive_destination: Arc::clone(&self.receive_destination),
         };
         tokio::spawn(async move {
             while let Some(event) = server_rx.recv().await {
@@ -377,6 +432,7 @@ impl Network {
 
     /// Port, PIN and encryption mode are fixed at start: changing them restarts.
     pub async fn restart_server(&mut self, storage: &Storage) -> anyhow::Result<()> {
+        self.current = Some(storage.clone());
         self.stop_server().await;
         self.start_server(storage).await
     }
@@ -440,8 +496,12 @@ impl Network {
                 })
             })
             .collect::<Vec<_>>();
-        let interface_ips =
-            local_interface_addresses(&InterfaceFilter::default()).unwrap_or_default();
+        let filter = self
+            .current
+            .as_ref()
+            .map(|storage| interface_filter(storage.settings()))
+            .unwrap_or_default();
+        let interface_ips = local_interface_addresses(&filter).unwrap_or_default();
         let tx = self.tx.clone();
         tokio::spawn(async move {
             discovery.announce().await;
@@ -571,6 +631,191 @@ impl Network {
 
 /// The server event loop: the only owner of the responder channels, so it alone
 /// can accept or decline. The app answers through the shared `answer` slot.
+impl Network {
+    /// The web configuration for the next server start, from the current choice.
+    /// Download mode also returns the receiver for its events.
+    fn web_config(&self) -> (WebConfig, Option<mpsc::Receiver<WebDownloadEvent>>) {
+        match &*self.web_choice.lock().unwrap() {
+            WebChoice::Disabled => (WebConfig::default(), None),
+            WebChoice::Upload { .. } => (
+                WebConfig {
+                    mode: WebMode::Upload,
+                    ..WebConfig::default()
+                },
+                None,
+            ),
+            WebChoice::Download { files, pin, .. } => {
+                let (event_tx, event_rx) = mpsc::channel::<WebDownloadEvent>(16);
+                (
+                    WebConfig {
+                        mode: WebMode::Download(WebDownloadConfig {
+                            files: files.clone(),
+                            pin: pin.clone(),
+                            event_tx,
+                        }),
+                        ..WebConfig::default()
+                    },
+                    Some(event_rx),
+                )
+            }
+        }
+    }
+
+    /// Answers browser download requests (or auto-accepts them) and serves
+    /// file contents, until the server stops and the channel closes.
+    fn spawn_web_download_handler(
+        &self,
+        rx: &mut mpsc::Receiver<WebDownloadEvent>,
+        storage: &Storage,
+    ) {
+        let shared = self.shared.clone();
+        let answer = Arc::clone(&self.web_answer);
+        let sources = Arc::clone(&self.web_sources);
+        let auto_accept = storage.settings().share_via_link_auto_accept;
+        let mut rx = std::mem::replace(rx, mpsc::channel(1).1);
+        tokio::spawn(async move {
+            while let Some(event) = rx.recv().await {
+                match event {
+                    WebDownloadEvent::PrepareDownload {
+                        ip,
+                        session_id,
+                        user_agent,
+                        decision_tx,
+                    } => {
+                        shared.web_pending.lock().unwrap().push(WebPending {
+                            session_id: session_id.clone(),
+                            ip: ip.ip().to_string(),
+                            user_agent,
+                            accepted: None,
+                        });
+                        if auto_accept {
+                            mark_web_pending(&shared, &session_id, true);
+                            let _ = decision_tx.send(true);
+                            continue;
+                        }
+                        let shared2 = shared.clone();
+                        let answer2 = Arc::clone(&answer);
+                        let session2 = session_id.clone();
+                        tokio::spawn(async move {
+                            let decision = loop {
+                                if decision_tx.is_closed() {
+                                    break None;
+                                }
+                                let taken =
+                                    answer2.lock().unwrap().filter(|(id, _)| *id == session2);
+                                if taken.is_some() {
+                                    break taken;
+                                }
+                                tokio::time::sleep(Duration::from_millis(50)).await;
+                            };
+                            let Some((_, accepted)) = decision else {
+                                return;
+                            };
+                            mark_web_pending(&shared2, &session2, accepted);
+                            let _ = decision_tx.send(accepted);
+                        });
+                    }
+                    WebDownloadEvent::FileDownload {
+                        file_id,
+                        content_tx,
+                        ..
+                    } => {
+                        let content = sources.lock().unwrap().get(&file_id).cloned().map(
+                            |source| match source {
+                                FileSource::Path(path) => FileContent::Path(path),
+                                FileSource::Bytes(bytes) => {
+                                    let (tx, stream_rx) = mpsc::channel::<Bytes>(1);
+                                    tokio::spawn(async move {
+                                        let _ = tx.send(bytes).await;
+                                    });
+                                    FileContent::Stream(stream_rx)
+                                }
+                            },
+                        );
+                        if let Some(content) = content {
+                            let _ = content_tx.send(content);
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    /// Switches the web share and restarts the server with it.
+    pub async fn set_web(&mut self, choice: WebChoice) {
+        if let WebChoice::Download { sources, .. } = &choice {
+            *self.web_sources.lock().unwrap() = sources.clone();
+        } else {
+            self.web_sources.lock().unwrap().clear();
+        }
+        self.shared.web_pending.lock().unwrap().clear();
+        *self.web_choice.lock().unwrap() = choice;
+        if let Some(storage) = self.current.clone() {
+            if let Err(err) = self.restart_server(&storage).await {
+                self.emit(NetworkEvent::Log(format!("{err:#}")));
+            }
+        }
+    }
+
+    /// Answers a pending web download request.
+    pub fn answer_web(&self, session_id: String, accept: bool) {
+        *self.web_answer.lock().unwrap() = Some((session_id, accept));
+    }
+
+    /// Probes the given hosts (manual address / favorites) and publishes
+    /// the first device that answers.
+    pub async fn discover_manual(&self, hosts: Vec<String>, port: u16, https: bool) {
+        let Some(discovery) = self.discovery.clone() else {
+            self.emit(NetworkEvent::Log("Discovery is not running".into()));
+            return;
+        };
+        let protocol = if https {
+            ProtocolType::Https
+        } else {
+            ProtocolType::Http
+        };
+        for host in &hosts {
+            match discovery.discover(host, port, protocol).await {
+                Ok(Some(device)) => {
+                    let mut devices = self.shared.devices.lock().unwrap();
+                    let device = Device::new(device);
+                    devices.retain(|d| d.fingerprint != device.fingerprint);
+                    devices.push(device.clone());
+                    drop(devices);
+                    self.emit(NetworkEvent::ManualDevice(device));
+                    self.emit(NetworkEvent::Devices);
+                    return;
+                }
+                Ok(None) => {
+                    self.emit(NetworkEvent::Log(format!("{host} is this device")));
+                    return;
+                }
+                Err(_) => continue,
+            }
+        }
+        self.emit(NetworkEvent::Log(
+            "No device answered at that address".into(),
+        ));
+    }
+}
+
+fn mark_web_pending(shared: &Shared, session_id: &str, accepted: bool) {
+    let mut pending = shared.web_pending.lock().unwrap();
+    if let Some(entry) = pending.iter_mut().find(|p| p.session_id == session_id) {
+        entry.accepted = Some(accepted);
+    }
+}
+
+/// The discovery interface filter from the whitelist/blacklist settings.
+pub(crate) fn interface_filter(settings: &crate::storage::Settings) -> InterfaceFilter {
+    InterfaceFilter {
+        whitelist: (!settings.network_whitelist.is_empty())
+            .then(|| settings.network_whitelist.clone()),
+        blacklist: (!settings.network_blacklist.is_empty())
+            .then(|| settings.network_blacklist.clone()),
+    }
+}
+
 struct ServerLoop {
     net_tx: mpsc::UnboundedSender<NetworkEvent>,
     storage: Storage,
@@ -580,6 +825,7 @@ struct ServerLoop {
     send_cancel: Arc<std::sync::Mutex<Option<CancellationToken>>>,
     send_by_peer: Arc<AtomicBool>,
     send_session: Arc<std::sync::Mutex<Option<String>>>,
+    receive_destination: Arc<std::sync::Mutex<Option<PathBuf>>>,
 }
 
 impl ServerLoop {
@@ -685,11 +931,15 @@ impl ServerLoop {
         }
 
         *self.receive.lock().unwrap() = None;
+        let device_model = info.device_model.clone();
+        let device_type = info.device_type;
         let request = PendingRequest {
             session_id,
             alias,
             files: listed,
             size,
+            device_model,
+            device_type,
             verified,
         };
         *self.pending.lock().unwrap() = Some(request.clone());
@@ -722,17 +972,31 @@ impl ServerLoop {
                 let _ = net_tx.send(NetworkEvent::Pending(None));
                 return;
             };
-            let (ids, pair) = match decision {
+            let (ids, pair, renames) = match decision {
                 Answer::Decline => {
                     // Dropping the responder is how a request is declined.
                     return;
                 }
-                Answer::Accept(chosen) => (chosen, false),
+                Answer::Accept(chosen) => (chosen, false, HashMap::new()),
+                Answer::AcceptRenamed(named) => {
+                    let ids = named.keys().cloned().collect();
+                    (ids, false, named)
+                }
                 Answer::AcceptAndPair => (
                     files_for_state.iter().map(|(id, _)| id.clone()).collect(),
                     true,
+                    HashMap::new(),
                 ),
             };
+            let files_for_state = files_for_state
+                .into_iter()
+                .map(|(id, mut file)| {
+                    if let Some(name) = renames.get(&id) {
+                        file.file_name = name.clone();
+                    }
+                    (id, file)
+                })
+                .collect::<Vec<(String, FileDto)>>();
             let _ = decision_tx.send(PrepareUploadDecisionV2::Accept(ids));
             if pair && let Some(fingerprint) = pairable {
                 storage.add_paired(&fingerprint);
@@ -775,7 +1039,12 @@ impl ServerLoop {
         file: FileDto,
         target_tx: oneshot::Sender<FileUploadTarget>,
     ) {
-        let destination = self.storage.destination();
+        let destination = self
+            .receive_destination
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or_else(|| self.storage.destination());
         let path = match create_unique(&destination, &file.file_name) {
             Ok(path) => path,
             Err(err) => {
@@ -1173,6 +1442,23 @@ pub enum NetCommand {
         payload: Payload,
     },
     CancelSend,
+    /// Switch the web share (restarting the server with it).
+    SetWeb(WebChoice),
+    /// Answer a web download request.
+    AnswerWeb {
+        session_id: String,
+        accept: bool,
+    },
+    /// Probe manual addresses (host or #visual-id candidates) for a device.
+    DiscoverManual {
+        hosts: Vec<String>,
+        port: u16,
+        https: bool,
+    },
+    /// Folder for receives of this session; `None` falls back to the setting.
+    SetReceiveDestination(Option<PathBuf>),
+    StopServer,
+    StartServer,
     Shutdown,
 }
 
@@ -1227,6 +1513,24 @@ pub async fn run_commands(
                 network.send(storage, device, payload);
             }
             NetCommand::CancelSend => network.cancel_send(),
+            NetCommand::SetWeb(choice) => network.set_web(choice).await,
+            NetCommand::AnswerWeb { session_id, accept } => {
+                network.answer_web(session_id, accept);
+            }
+            NetCommand::DiscoverManual { hosts, port, https } => {
+                network.discover_manual(hosts, port, https).await;
+            }
+            NetCommand::SetReceiveDestination(destination) => {
+                *network.receive_destination.lock().unwrap() = destination;
+            }
+            NetCommand::StopServer => network.stop_server().await,
+            NetCommand::StartServer => {
+                if let Some(storage) = current.clone() {
+                    if let Err(err) = network.start_server(&storage).await {
+                        network.emit(NetworkEvent::Log(format!("{err:#}")));
+                    }
+                }
+            }
             NetCommand::Shutdown => break,
         }
     }

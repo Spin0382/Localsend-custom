@@ -132,7 +132,16 @@ pub struct Settings {
     pub port: u16,
     pub multicast_group: Option<String>,
     pub advanced_settings: bool,
-    /// Local interface addresses the server listens on, plus the blacklist.
+    /// Advertised device type/model when set (advanced settings).
+    pub device_type: Option<String>,
+    pub device_model: Option<String>,
+    /// Discovery probe timeout in milliseconds (advanced settings).
+    pub discovery_timeout_ms: u64,
+    /// Interface address patterns for discovery (advanced settings).
+    pub network_whitelist: Vec<String>,
+    pub network_blacklist: Vec<String>,
+    /// Web-share downloads are accepted without asking.
+    pub share_via_link_auto_accept: bool,
     pub favorites: Vec<Favorite>,
     pub history: Vec<HistoryEntry>,
 }
@@ -157,6 +166,12 @@ impl Default for Settings {
             port: DEFAULT_PORT,
             multicast_group: None,
             advanced_settings: false,
+            device_type: None,
+            device_model: None,
+            discovery_timeout_ms: 500,
+            network_whitelist: Vec::new(),
+            network_blacklist: Vec::new(),
+            share_via_link_auto_accept: false,
             favorites: Vec::new(),
             history: Vec::new(),
         }
@@ -278,6 +293,34 @@ impl Storage {
         self.save();
     }
 
+    pub fn remove_favorite(&mut self, fingerprint: &str) {
+        self.store
+            .settings
+            .favorites
+            .retain(|f| !f.fingerprint.eq_ignore_ascii_case(fingerprint));
+        self.save();
+    }
+
+    pub fn is_favorite(&self, fingerprint: &str) -> bool {
+        self.store
+            .settings
+            .favorites
+            .iter()
+            .any(|f| f.fingerprint.eq_ignore_ascii_case(fingerprint))
+    }
+
+    pub fn remove_history_entry(&mut self, index: usize) {
+        if index < self.store.settings.history.len() {
+            self.store.settings.history.remove(index);
+            self.save();
+        }
+    }
+
+    pub fn clear_history(&mut self) {
+        self.store.settings.history.clear();
+        self.save();
+    }
+
     pub fn alias(&self) -> String {
         self.store
             .settings
@@ -287,14 +330,31 @@ impl Storage {
     }
 
     pub fn device_type(&self) -> Option<DeviceType> {
-        Some(DeviceType::Desktop)
+        let named = self.store.settings.device_type.as_deref();
+        Some(match named {
+            Some("Mobile") => DeviceType::Mobile,
+            Some("Web") => DeviceType::Web,
+            Some("Headless") => DeviceType::Headless,
+            Some("Server") => DeviceType::Server,
+            _ => DeviceType::Desktop,
+        })
+    }
+
+    /// The advertised model: the setting when set, else the OS name.
+    pub fn device_model(&self) -> Option<String> {
+        self.store
+            .settings
+            .device_model
+            .clone()
+            .filter(|model| !model.trim().is_empty())
+            .or_else(|| Some(std::env::consts::OS.to_string()))
     }
 
     pub fn register_dto(&self) -> RegisterDtoV2 {
         RegisterDtoV2 {
             alias: self.alias(),
             version: PROTOCOL_VERSION_V2.to_string(),
-            device_model: Some(std::env::consts::OS.to_string()),
+            device_model: self.device_model(),
             device_type: self.device_type(),
             fingerprint: self.fingerprint.clone(),
             port: self.store.settings.port,

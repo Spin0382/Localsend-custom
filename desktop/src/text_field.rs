@@ -10,6 +10,8 @@ use crate::widgets::Theme;
 /// A one-line text state shared with the form that owns it.
 #[derive(Clone)]
 pub struct TextField {
+    /// Unique element id so several fields can coexist in one window.
+    pub id: SharedString,
     pub focus: FocusHandle,
     pub text: Entity<String>,
     pub placeholder: SharedString,
@@ -18,7 +20,10 @@ pub struct TextField {
 
 impl TextField {
     pub fn new(cx: &mut App, placeholder: &str, initial: String) -> Self {
+        static NEXT_ID: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let id = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Self {
+            id: SharedString::from(format!("text-field-{id}")),
             focus: cx.focus_handle(),
             text: cx.new(|_| initial),
             placeholder: SharedString::from(placeholder.to_string()),
@@ -53,7 +58,7 @@ impl TextField {
         let for_keys = self.clone();
         let for_click = self.clone();
         div()
-            .id("text-field")
+            .id(self.id.clone())
             .flex()
             .items_center()
             .min_w(px(200.))
