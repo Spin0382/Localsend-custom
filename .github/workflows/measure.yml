@@ -1,0 +1,46 @@
+name: Measure frames
+
+on:
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+
+env:
+  BENCH_RUN: "49209108397"
+
+jobs:
+  measure:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Install X tooling
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xdotool
+
+      - name: Download the two probe builds
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download "$BENCH_RUN" --repo "${{ github.repository }}" -n Localsend-baseline -n Localsend-fixed
+          mkdir -p base fixed
+          tar -xzf Localsend-baseline/Localsend-baseline.tar.gz -C base
+          tar -xzf Localsend-fixed/Localsend-fixed.tar.gz -C fixed
+
+      - name: Measure
+        run: |
+          Xvfb :99 -screen 0 1366x768x24 &
+          sleep 2
+          DISPLAY=:99 python3 .github/bench/measure.py
+
+      - name: Show summary
+        run: cat measurements/summary.txt
+
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: measurements
+          path: measurements/
