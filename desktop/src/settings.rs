@@ -7,7 +7,7 @@ use crate::storage::{QuickSaveMode, SendMode};
 use crate::theme::{self, text};
 use crate::widgets::{self, Theme};
 
-fn section(theme: &Theme, title: &str, entries: Vec<gpui::Div>) -> impl IntoElement {
+fn section(theme: &Theme, title: &str, entries: Vec<gpui::AnyElement>) -> impl IntoElement {
     let colors = theme.colors;
     let theme = &theme;
     let mut column = div().flex().flex_col().gap(px(4.));
@@ -27,7 +27,7 @@ fn section(theme: &Theme, title: &str, entries: Vec<gpui::Div>) -> impl IntoElem
         .child(column)
 }
 
-fn row(label: &str, value: &str) -> impl IntoElement {
+fn row(label: &str, value: &str) -> gpui::AnyElement {
     div()
         .flex()
         .items_center()
@@ -35,6 +35,7 @@ fn row(label: &str, value: &str) -> impl IntoElement {
         .p_2()
         .child(label.to_string())
         .child(value.to_string())
+        .into_any_element()
 }
 
 pub fn render(theme: Theme, state: &State, _window: &mut Window, cx: &mut App) -> impl IntoElement {
@@ -45,7 +46,7 @@ pub fn render(theme: Theme, state: &State, _window: &mut Window, cx: &mut App) -
     let state_handle = state.clone();
 
     let general = section(
-        theme,
+        &theme,
         "General",
         vec![
             row("Device name", &alias),
@@ -55,7 +56,7 @@ pub fn render(theme: Theme, state: &State, _window: &mut Window, cx: &mut App) -
     );
 
     let receive = section(
-        theme,
+        &theme,
         "Receive",
         vec![
             row("Quick save", &format!("{:?}", settings.quick_save)),
@@ -65,7 +66,7 @@ pub fn render(theme: Theme, state: &State, _window: &mut Window, cx: &mut App) -
     );
 
     let transfer = section(
-        theme,
+        &theme,
         "Transfer",
         vec![
             row("Send mode", &format!("{:?}", settings.send_mode)),
@@ -75,7 +76,7 @@ pub fn render(theme: Theme, state: &State, _window: &mut Window, cx: &mut App) -
     );
 
     let network = section(
-        theme,
+        &theme,
         "Network",
         vec![
             row("Port", &settings.port.to_string()),
