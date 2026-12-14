@@ -196,7 +196,10 @@ Future<RefenaContainer> preInit(List<String> args) async {
     }),
   );
 
-  await container.redux(parentIsolateProvider).dispatchAsync(IsolateSetupAction());
+  // Spawning the isolates takes hundreds of ms; do it after the first frame so the window appears immediately.
+  WidgetsBinding.instance.addPostFrameCallback((_) {
+    container.redux(parentIsolateProvider).dispatchAsync(IsolateSetupAction()); // ignore: discarded_futures
+  });
 
   return container;
 }

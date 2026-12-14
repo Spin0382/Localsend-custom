@@ -147,9 +147,11 @@ class _HomePageState extends State<HomePage> with Refena {
                       controller: vm.controller,
                       physics: const NeverScrollableScrollPhysics(),
                       children: const [
-                        ReceiveTab(),
-                        SendTab(),
-                        SettingsTab(),
+                        // A boundary per page keeps a busy tab (spinning logo, scan animation) from
+                        // invalidating the other pages' layers on every frame.
+                        RepaintBoundary(child: ReceiveTab()),
+                        RepaintBoundary(child: SendTab()),
+                        RepaintBoundary(child: SettingsTab()),
                       ],
                     ),
                     if (_dragAndDropIndicator)
