@@ -3,7 +3,7 @@
 //! snapshot, because port, PIN, encryption and the other server settings
 //! are fixed at start.
 
-use gpui::{App, IntoElement, ParentElement, Styled, Window, div, prelude::*, px};
+use gpui::{App, IntoElement, ParentElement, Styled, Window, div, px};
 
 use crate::app::State;
 use crate::storage::{ColorMode, QuickSaveMode, SendMode, Settings, ThemeMode};

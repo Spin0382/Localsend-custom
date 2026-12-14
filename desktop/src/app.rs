@@ -78,7 +78,7 @@ impl AppState {
         runtime().spawn(run_commands(cmd_rx, event_tx, shared.clone()));
         let _ = cmd_tx.send(NetCommand::Start(storage.clone()));
 
-        let mut state = Self {
+        let state = Self {
             storage,
             running: false,
             port: 0,

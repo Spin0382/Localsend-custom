@@ -53,6 +53,7 @@ impl TextField {
         let for_keys = self.clone();
         let for_click = self.clone();
         div()
+            .id("text-field")
             .flex()
             .items_center()
             .min_w(px(200.))

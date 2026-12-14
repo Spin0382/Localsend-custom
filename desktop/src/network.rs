@@ -59,7 +59,7 @@ impl Device {
             alias: stateful.device.alias.clone(),
             fingerprint: stateful.device.fingerprint.clone(),
             device_model: stateful.device.device_model.clone(),
-            device_type: stateful.device.device_type,
+            device_type: stateful.device.device_type.clone(),
             https: channel
                 .as_ref()
                 .is_some_and(|c| c.protocol == ProtocolType::Https),
