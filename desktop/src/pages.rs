@@ -945,6 +945,7 @@ fn selected_files(
         let state_remove = state.clone();
         let state_open = state.clone();
         let path_open = path.clone();
+        let path_remove = path.clone();
         let (name, mime) = path_label(path);
         col = col.child(
             theme
@@ -979,7 +980,7 @@ fn selected_files(
                     format!("selected-remove-{index}"),
                     icons::DELETE,
                     move |_, _w, cx| {
-                        state_remove.update(cx, |this, cx| this.remove_selected(index, cx));
+                        state_remove.update(cx, |this, cx| this.remove_selected(&path_remove, cx));
                     },
                 )),
         );
@@ -1120,7 +1121,7 @@ fn pattern_list(
                     icons::DELETE,
                     move |_, _w, cx| {
                         state_del.update(cx, |this, cx| {
-                            this.remove_network_pattern(whitelist, &p, cx)
+                            this.remove_network_pattern(whitelist, index, cx)
                         });
                     },
                 )),

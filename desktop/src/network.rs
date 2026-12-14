@@ -205,7 +205,6 @@ pub struct Shared {
     pub web_pending: Arc<std::sync::Mutex<Vec<WebPending>>>,
 }
 
-#[derive(Clone)]
 /// A browser asking to download the web-shared files.
 #[derive(Clone)]
 pub struct WebPending {
@@ -684,7 +683,7 @@ impl Network {
                     } => {
                         shared.web_pending.lock().unwrap().push(WebPending {
                             session_id: session_id.clone(),
-                            ip: ip.ip().to_string(),
+                            ip: ip.ip.to_string(),
                             user_agent,
                             accepted: None,
                         });
