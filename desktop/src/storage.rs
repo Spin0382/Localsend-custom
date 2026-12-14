@@ -304,6 +304,34 @@ impl Storage {
 }
 
 /// `$XDG_CONFIG_HOME/localsend-desktop`, or `~/.config/localsend-desktop`.
+/// A process-lifetime identity for the case where the config directory cannot be
+/// read: the app still runs and can transfer, it just cannot reload settings.
+pub fn fallback() -> Storage {
+    let cert = localsend::crypto::cert::generate_self_signed().expect("RSA key generation");
+    Storage {
+        dir: std::env::temp_dir(),
+        store: Store::default(),
+        fingerprint: cert.fingerprint,
+        cert_pem: cert.certificate_pem,
+        key_pem: cert.private_key_pem,
+    }
+}
+
+impl Storage {
+    /// The TLS identity for the HTTP server.
+    pub fn pinned(&self) -> TlsConfig {
+        self.pin_cert()
+    }
+
+    /// The identity discovery uses to answer register requests.
+    pub fn identity(&self) -> localsend::discovery::DeviceIdentity {
+        localsend::discovery::DeviceIdentity {
+            cert_pem: self.cert_pem.clone(),
+            private_key_pem: self.key_pem.clone(),
+        }
+    }
+}
+
 fn config_dir() -> PathBuf {
     std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)

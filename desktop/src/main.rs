@@ -1,83 +1,99 @@
 //! LocalSend desktop on GPUI (gpui-fast): the same core crate as the Flutter app.
 
+mod app;
 mod icons;
 mod logo;
+mod receive;
+mod send;
+mod settings;
 mod storage;
 mod text_field;
 mod theme;
 mod widgets;
 
-use std::time::Duration;
-
 use gpui::{
-    Animation, AnimationExt, App, Bounds, Context, IntoElement, ParentElement, Render, SharedString, Styled,
-    Transformation, Window, WindowBounds, WindowOptions, div, point, prelude::*, px, radians, size, svg,
+    App, Bounds, Context, IntoElement, ParentElement, Render, SharedString, Styled, Window,
+    WindowBounds, WindowOptions, div, point, prelude::*, px, size,
 };
 use gpui_platform as platform;
 use widgets::Theme;
 
 struct Root {
     theme: Theme,
-    page: Page,
+    state: app::State,
+    tab: Tab,
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Page {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tab {
     Receive,
     Send,
     Settings,
 }
 
 impl Render for Root {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = self.theme.colors;
         let theme = &self.theme;
-        let page = self.page;
+        let tab = self.tab;
         let entity = cx.entity().clone();
 
-        let logo = svg()
-            .data(logo::LOGO_BYTES)
-            .size(px(200.))
-            .with_animation(
-                "logo-spin",
-                Animation::new(Duration::from_secs(15)).repeat(),
-                |el, delta| el.with_transformation(Transformation::rotate(radians(delta * std::f32::consts::TAU))),
-            );
-
-        let tab = |label: &'static str, target: Page, selected: bool| {
+        let rail = |label: &'static str, target: Tab, glyph: char, selected: bool| {
             let entity = entity.clone();
             let primary = c.primary;
-            let on_surface = c.on_surface;
+            let on_surface = c.on_surface_variant;
+            let theme = theme.clone_for_render();
             div()
                 .id(label)
                 .flex()
-                .flex_1()
+                .flex_col()
                 .items_center()
                 .justify_center()
+                .gap(px(4.))
                 .py(px(12.))
+                .w(px(96.))
                 .cursor_pointer()
                 .on_click(move |_, _window, cx| {
                     entity.update(cx, |this, cx| {
-                        this.page = target;
+                        this.tab = target;
                         cx.notify();
                     });
                 })
-                .child(theme.body(label, if selected { primary } else { on_surface }, 14.))
+                .child(theme.icon(glyph, if selected { primary } else { on_surface }, 24.))
+                .child(theme.body(label, if selected { primary } else { on_surface }, 12.))
+        };
+
+        let content = match tab {
+            Tab::Receive => receive::render(self.theme.clone_for_render(), &self.state, window, cx).into_any_element(),
+            Tab::Send => send::render(self.theme.clone_for_render(), &self.state, window, cx).into_any_element(),
+            Tab::Settings => settings::render(self.theme.clone_for_render(), &self.state, window, cx).into_any_element(),
         };
 
         div()
             .flex()
-            .flex_col()
             .size_full()
             .bg(c.surface)
-            .child(div().flex().flex_1().items_center().justify_center().child(logo))
             .child(
                 div()
                     .flex()
-                    .child(tab("Receive", Page::Receive, page == Page::Receive))
-                    .child(tab("Send", Page::Send, page == Page::Send))
-                    .child(tab("Settings", Page::Settings, page == Page::Settings)),
+                    .flex_col()
+                    .w(px(96.))
+                    .h_full()
+                    .items_center()
+                    .gap(px(8.))
+                    .pt(px(16.))
+                    .bg(c.surface_container_low)
+                    .child(
+                        div()
+                            .text_size(px(14.))
+                            .text_color(c.primary)
+                            .child("LocalSend"),
+                    )
+                    .child(rail("Receive", Tab::Receive, icons::WIFI_FIND, tab == Tab::Receive))
+                    .child(rail("Send", Tab::Send, icons::SEND, tab == Tab::Send))
+                    .child(rail("Settings", Tab::Settings, icons::SETTINGS, tab == Tab::Settings)),
             )
+            .child(div().flex().flex_1().h_full().child(content))
     }
 }
 
@@ -92,20 +108,22 @@ fn main() {
                 ])
                 .expect("bundled fonts are valid");
 
-            let bounds = WindowBounds::Windowed(Bounds::new(point(px(0.), px(0.)), size(px(400.), px(500.))));
+            let bounds = WindowBounds::Windowed(Bounds::new(point(px(0.), px(0.)), size(px(900.), px(600.))));
             cx.open_window(
                 WindowOptions {
                     window_bounds: Some(bounds),
                     ..Default::default()
                 },
                 |_window, cx| {
+                    let state = app::start(cx);
                     cx.new(|_| Root {
                         theme: Theme {
                             colors: theme::palette_light(),
                             font: SharedString::from("Noto Sans"),
                             icon_font: SharedString::from("Material Icons"),
                         },
-                        page: Page::Receive,
+                        state,
+                        tab: Tab::Receive,
                     })
                 },
             )

@@ -5,6 +5,7 @@ use gpui::{App, ClickEvent, ElementId, IntoElement, Rgba, SharedString, Window, 
 use crate::theme::{self, Colors};
 
 /// Window-wide settings the views read: theme colors, font family and the icon font.
+#[derive(Clone)]
 pub struct Theme {
     pub colors: Colors,
     pub font: SharedString,
@@ -12,6 +13,12 @@ pub struct Theme {
 }
 
 impl Theme {
+    /// The views receive an owned copy: GPUI's render takes \&self, so a clone
+    /// per frame would be wasteful; this is one clone per view construction.
+    pub fn clone_for_render(&self) -> Theme {
+        self.clone()
+    }
+
     pub fn body(&self, text: impl Into<SharedString>, color: Rgba, size: f32) -> gpui::Div {
         div()
             .font_family(self.font.clone())
