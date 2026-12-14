@@ -1156,6 +1156,7 @@ pub fn receive_snapshot(state: &ReceiveState, cancelled: bool) -> ReceiveSnapsho
 }
 
 /// Commands from the GPUI side to the tokio side, which owns the [`Network`].
+#[allow(clippy::large_enum_variant)]
 pub enum NetCommand {
     Start(Storage),
     /// Port, PIN, encryption and the other server settings are fixed at
@@ -1282,11 +1283,10 @@ fn collect_path(
     else {
         return;
     };
-    collect_dir(path, path, &root, files, sources, total);
+    collect_dir(path, &root, files, sources, total);
 }
 
 fn collect_dir(
-    root_path: &Path,
     dir: &Path,
     prefix: &str,
     files: &mut HashMap<String, FileDto>,
@@ -1306,7 +1306,7 @@ fn collect_dir(
         let name = entry.file_name().to_string_lossy().into_owned();
         let rel = format!("{prefix}/{name}");
         if metadata.is_dir() {
-            collect_dir(root_path, &path, &rel, files, sources, total);
+            collect_dir(&path, &rel, files, sources, total);
         } else if metadata.is_file() {
             insert_file(&path, rel, &metadata, files, sources, total);
         }
