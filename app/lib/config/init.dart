@@ -63,25 +63,28 @@ import 'package:window_manager/window_manager.dart';
 
 final _logger = Logger('Init');
 
-/// Opt-in frame timing probe for performance work. Writes one line per frame to
+/// Opt-in frame timing probe for performance work. Appends one line per frame to
 /// $LOCALSEND_FRAME_LOG when that variable is set; otherwise it costs nothing.
 void _startFrameProbe() {
   final path = Platform.environment['LOCALSEND_FRAME_LOG'];
   if (path == null || path.isEmpty) {
     return;
   }
-  final sink = File(path).openWrite();
-  final started = DateTime.now();
-  sink.writeln('frame buildMs rasterMs totalMs atMs');
+  var header = false;
+  File(path).writeAsStringSync('frame buildMs rasterMs totalMs\n');
+  header = true;
   SchedulerBinding.instance.addTimingsCallback((timings) {
-    final now = DateTime.now().difference(started).inMicroseconds / 1000.0;
+    final buffer = StringBuffer();
     for (final t in timings) {
       final build = t.buildDuration.inMicroseconds / 1000.0;
       final raster = t.rasterDuration.inMicroseconds / 1000.0;
       final total = t.totalSpan.inMicroseconds / 1000.0;
-      sink.writeln('frame ${build.toStringAsFixed(2)} ${raster.toStringAsFixed(2)} ${total.toStringAsFixed(2)} ${now.toStringAsFixed(1)}');
+      buffer.writeln('frame ${build.toStringAsFixed(2)} ${raster.toStringAsFixed(2)} ${total.toStringAsFixed(2)}');
     }
+    // Batching: one synchronous append per callback keeps every sample even if the process is killed.
+    File(path).writeAsStringSync(buffer.toString(), mode: FileMode.append);
   });
+  assert(header);
 }
 
 /// Will be called before the MaterialApp started
