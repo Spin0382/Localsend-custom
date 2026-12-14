@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 class RotatingWidget extends StatefulWidget {
@@ -40,11 +42,9 @@ class RotatingWidgetState extends State<RotatingWidget> with SingleTickerProvide
   @override
   void didUpdateWidget(RotatingWidget oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.reverse != widget.reverse || oldWidget.duration != widget.duration) {
+    _controller.duration = widget.duration;
+    if (oldWidget.reverse != widget.reverse) {
       _turns = _turnsFor(widget.reverse);
-      _controller
-        ..stop()
-        ..duration = widget.duration;
     }
     _sync();
   }
@@ -64,7 +64,7 @@ class RotatingWidgetState extends State<RotatingWidget> with SingleTickerProvide
     final visible = TickerMode.valuesOf(context).enabled && !_appPaused;
     if (widget.spinning && visible) {
       if (!_controller.isAnimating) {
-        _controller.repeat();
+        unawaited(_controller.repeat());
       }
     } else if (_controller.isAnimating) {
       _controller.stop();
