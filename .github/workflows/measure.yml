@@ -2,13 +2,14 @@ name: Measure frames
 
 on:
   workflow_dispatch:
+    inputs:
+      bench_run:
+        description: "Run id of the Bench variants workflow that produced the probe builds"
+        required: true
 
 permissions:
   actions: read
   contents: read
-
-env:
-  BENCH_RUN: "49209108397"
 
 jobs:
   measure:
@@ -24,6 +25,7 @@ jobs:
       - name: Download the two probe builds
         env:
           GH_TOKEN: ${{ github.token }}
+          BENCH_RUN: ${{ inputs.bench_run }}
         run: |
           gh run download "$BENCH_RUN" --repo "${{ github.repository }}" -n Localsend-baseline -n Localsend-fixed
           mkdir -p base fixed
