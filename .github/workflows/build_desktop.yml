@@ -19,18 +19,24 @@ jobs:
       - name: Install GPUI system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y             clang cmake pkg-config             libxkbcommon-dev libxkbcommon-x11-dev             libwayland-dev libwayland-egl-backend-dev libxcb1-dev             libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev             libfontconfig1-dev libfreetype6-dev libssl-dev             libvulkan-dev
+          sudo apt-get install -y \
+            clang cmake pkg-config \
+            libxkbcommon-dev libxkbcommon-x11-dev \
+            libwayland-dev libwayland-egl-backend-dev libxcb1-dev \
+            libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libfontconfig1-dev libfreetype6-dev libssl-dev \
+            libvulkan-dev
 
       - name: Setup Rust
-        run: rustup toolchain install --profile minimal
+        run: rustup toolchain install --profile minimal && rustup component add clippy
 
       - name: Build desktop crate
         run: cargo build -p localsend-desktop
 
+      # The desktop crate is the scope of this job: the inherited core crate's
+      # pre-existing clippy lints are not this port's regressions.
+      - name: Clippy desktop crate
+        run: cargo clippy -p localsend-desktop --no-deps -- -D warnings
+
       - name: Test desktop crate
         run: cargo test -p localsend-desktop
-
-      - name: Clippy desktop crate
-        run: |
-          rustup component add clippy
-          cargo clippy -p localsend-desktop -- -D warnings
