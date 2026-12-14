@@ -318,7 +318,7 @@ impl AppState {
                 self.storage.add_paired(&fingerprint);
             }
             NetworkEvent::ManualDevice(device) => {
-                self.manual_device = Some(device);
+                self.manual_device = Some(*device);
             }
             NetworkEvent::Message { alias, text } => {
                 self.log_line(format!("{alias}: {text}"));
@@ -592,8 +592,6 @@ impl AppState {
         }
         cx.notify();
     }
-
-    /// Accepts every file of the pending request.
 
     // ---- pages and misc actions -----------------------------------------
 

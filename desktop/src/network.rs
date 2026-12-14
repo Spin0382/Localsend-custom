@@ -165,7 +165,7 @@ pub enum NetworkEvent {
         text: String,
     },
     /// A manual-address probe answered with this device.
-    ManualDevice(Device),
+    ManualDevice(Box<Device>),
     SendSessionStarted {
         session_id: String,
     },
@@ -798,10 +798,10 @@ impl Network {
         }
         self.shared.web_pending.lock().unwrap().clear();
         *self.web_choice.lock().unwrap() = choice;
-        if let Some(storage) = self.current.clone() {
-            if let Err(err) = self.restart_server(&storage).await {
-                self.emit(NetworkEvent::Log(format!("{err:#}")));
-            }
+        if let Some(storage) = self.current.clone()
+            && let Err(err) = self.restart_server(&storage).await
+        {
+            self.emit(NetworkEvent::Log(format!("{err:#}")));
         }
     }
 
@@ -830,7 +830,7 @@ impl Network {
                     devices.retain(|d| d.fingerprint != device.fingerprint);
                     devices.push(device.clone());
                     drop(devices);
-                    self.emit(NetworkEvent::ManualDevice(device));
+                    self.emit(NetworkEvent::ManualDevice(Box::new(device)));
                     self.emit(NetworkEvent::Devices);
                     return;
                 }
@@ -1596,10 +1596,10 @@ pub async fn run_commands(
             }
             NetCommand::StopServer => network.stop_server().await,
             NetCommand::StartServer => {
-                if let Some(storage) = current.clone() {
-                    if let Err(err) = network.start_server(&storage).await {
-                        network.emit(NetworkEvent::Log(format!("{err:#}")));
-                    }
+                if let Some(storage) = current.clone()
+                    && let Err(err) = network.start_server(&storage).await
+                {
+                    network.emit(NetworkEvent::Log(format!("{err:#}")));
                 }
             }
             NetCommand::Shutdown => break,

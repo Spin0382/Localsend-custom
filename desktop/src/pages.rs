@@ -23,7 +23,7 @@ pub enum Page {
     WebShare,
     Favorites,
     ManualAddress,
-    DeviceDetails(Device),
+    DeviceDetails(Box<Device>),
     Verify { alias: String, fingerprint: String },
     SelectedFiles,
     NetworkInterfaces,
@@ -626,7 +626,7 @@ fn manual_address(
                     icons::INFO_OUTLINE,
                     move |_, _w, cx| {
                         root_details.update(cx, |this, cx| {
-                            this.page = Some(Page::DeviceDetails(dev_details.clone()));
+                            this.page = Some(Page::DeviceDetails(Box::new(dev_details)));
                             cx.notify();
                         });
                     },

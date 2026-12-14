@@ -204,10 +204,10 @@ pub fn render(
                         request.files.len(),
                         format_bytes(request.size)
                     );
-                    if let Some(model) = &request.device_model {
-                        if !model.is_empty() {
-                            heading.push_str(&format!(" · {model}"));
-                        }
+                    if let Some(model) = &request.device_model
+                        && !model.is_empty()
+                    {
+                        heading.push_str(&format!(" · {model}"));
                     }
                     card = card.child(
                         div()

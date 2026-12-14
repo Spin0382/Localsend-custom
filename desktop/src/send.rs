@@ -160,7 +160,7 @@ pub fn render(
                 move |_, _, cx| {
                     cx.stop_propagation();
                     root_info.update(cx, |this, cx| {
-                        this.page = Some(Page::DeviceDetails(info_device.clone()));
+                        this.page = Some(Page::DeviceDetails(Box::new(info_device.clone())));
                         cx.notify();
                     });
                 },
