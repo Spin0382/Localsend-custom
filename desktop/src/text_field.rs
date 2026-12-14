@@ -91,6 +91,16 @@ impl TextField {
 
     /// Handles one keystroke; returns true when the field consumed it.
     pub fn key_down(&self, keystroke: &gpui::Keystroke, cx: &mut App) -> bool {
+        if keystroke.key == "v" && keystroke.modifiers.control {
+            if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                self.text.update(cx, |t, cx| {
+                    t.push_str(&text);
+                    cx.notify();
+                });
+                return true;
+            }
+            return false;
+        }
         match keystroke.key.as_str() {
             "backspace" => {
                 self.text.update(cx, |t, cx| {

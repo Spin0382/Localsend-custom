@@ -467,13 +467,16 @@ fn web_share(theme: &Theme, state: &State, cx: &mut App) -> impl IntoElement {
                 )
                 .when(pending_req.accepted.is_none(), |r| {
                     let s = session.clone();
+                    let session_decline = session.clone();
+                    let session_accept = session.clone();
                     r.child(widgets::text_button(
                         theme,
                         format!("web-decline-{s}"),
                         "Decline",
                         move |_, _w, cx| {
-                            state_decline
-                                .update(cx, |this, cx| this.answer_web(session.clone(), false, cx));
+                            state_decline.update(cx, |this, cx| {
+                                this.answer_web(session_decline.clone(), false, cx)
+                            });
                         },
                     ))
                     .child(widgets::filled_button(
@@ -481,8 +484,9 @@ fn web_share(theme: &Theme, state: &State, cx: &mut App) -> impl IntoElement {
                         format!("web-accept-{s}"),
                         "Accept",
                         move |_, _w, cx| {
-                            state_accept
-                                .update(cx, |this, cx| this.answer_web(session.clone(), true, cx));
+                            state_accept.update(cx, |this, cx| {
+                                this.answer_web(session_accept.clone(), true, cx)
+                            });
                         },
                     ))
                 }),

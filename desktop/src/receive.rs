@@ -383,7 +383,7 @@ pub fn render(
                                         cx.write_to_clipboard(ClipboardItem::new_string(copy_text.clone()));
                                     }))
                                     .when(is_link, |r| {
-                                        r.child(widgets::text_button(theme, "message-open", "Open", move |_, _w, cx| {
+                                        r.child(widgets::text_button(theme, "message-open", "Open", move |_, _w, _cx| {
                                             open_with_system(std::path::Path::new(open_text.trim()));
                                         }))
                                     }),

@@ -27,6 +27,7 @@ pub struct Root {
     pub state: app::State,
     tab: Tab,
     pub page: Option<pages::Page>,
+    keys_focus: gpui::FocusHandle,
 }
 
 /// The theme from the settings: mode picks light/dark (System follows the
@@ -135,10 +136,44 @@ impl Render for Root {
             },
         };
 
+        let entity_keys = entity.clone();
         div()
             .flex()
             .size_full()
             .bg(c.surface)
+            .track_focus(&self.keys_focus)
+            .on_key_down(
+                move |event, _window, cx| match event.keystroke.key.as_str() {
+                    "escape" => {
+                        entity_keys.update(cx, |this, cx| {
+                            if this.page.is_some() {
+                                this.page = None;
+                                cx.notify();
+                            } else {
+                                let state_handle = this.state.clone();
+                                state_handle.update(cx, |s, cx| {
+                                    if s.pending.is_some() {
+                                        s.answer(crate::network::Answer::Decline, cx);
+                                    }
+                                });
+                            }
+                        });
+                    }
+                    "enter" => {
+                        entity_keys.update(cx, |this, cx| {
+                            if this.page.is_none() {
+                                let state_handle = this.state.clone();
+                                state_handle.update(cx, |s, cx| {
+                                    if s.pending.is_some() {
+                                        s.accept_selected(cx);
+                                    }
+                                });
+                            }
+                        });
+                    }
+                    _ => {}
+                },
+            )
             .child(
                 div()
                     .flex()
@@ -210,13 +245,16 @@ fn main() {
                     window_bounds: Some(bounds),
                     ..Default::default()
                 },
-                |_window, cx| {
+                |window, cx| {
                     let state = app::start(cx);
-                    cx.new(|_| Root {
+                    let view = cx.new(|cx| Root {
                         state,
                         tab: Tab::Receive,
                         page: None,
-                    })
+                        keys_focus: cx.focus_handle(),
+                    });
+                    view.update(cx, |this, cx| this.keys_focus.focus(window, cx));
+                    view
                 },
             )
             .expect("the window opens");
