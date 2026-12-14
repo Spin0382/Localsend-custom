@@ -9,6 +9,7 @@ use crate::widgets::{self, Theme};
 
 fn section(theme: &Theme, title: &str, entries: Vec<gpui::AnyElement>) -> impl IntoElement {
     let colors = theme.colors;
+    let theme = &theme;
     let mut column = div().flex().flex_col().gap(px(4.));
     for entry in entries {
         column = column.child(entry);
@@ -97,11 +98,11 @@ pub fn render(theme: Theme, state: &State, _window: &mut Window, cx: &mut App) -
             div()
                 .flex()
                 .gap(px(8.))
-                .child(widgets::filled_button(theme, "toggle-animations", "Toggle animations", move |_, _, cx| {
+                .child(widgets::filled_button(&theme, "toggle-animations", "Toggle animations", move |_, _, cx| {
                     let _ = &state_handle;
                     let _ = cx;
                 }))
-                .child(widgets::text_button(theme, "about", "About", |_, _, _| {})),
+                .child(widgets::text_button(&theme, "about", "About", |_, _, _| {})),
         )
 }
 

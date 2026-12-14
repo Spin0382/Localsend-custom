@@ -7,7 +7,7 @@
 use std::net::Ipv4Addr;
 use std::time::Duration;
 
-use gpui::{App, AsyncApp, Context, Entity, EventEmitter, WeakEntity};
+use gpui::{App, AppContext as _, AsyncApp, Context, Entity, EventEmitter, WeakEntity};
 use localsend::discovery::{self, DiscoveryConfig, DiscoveryEvent, DiscoveryHandle};
 use localsend::http::server::internal::InternalEvent;
 use localsend::http::server::v2::{PrepareUploadDecisionV2, ServerEventV2};

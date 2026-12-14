@@ -10,6 +10,7 @@ use crate::widgets::{self, Theme};
 pub fn render(theme: Theme, state: &State, _window: &mut Window, cx: &mut App) -> impl IntoElement {
     let snapshot = state.read(cx);
     let colors = theme.colors;
+    let theme = &theme;
     let peers: Vec<Peer> = snapshot.peers.clone();
 
     let mut list = div().flex().flex_col().gap(px(8.));
@@ -70,8 +71,8 @@ pub fn render(theme: Theme, state: &State, _window: &mut Window, cx: &mut App) -
                         .text_color(colors.on_surface)
                         .child("Select files"),
                 )
-                .child(widgets::text_button(theme, "pick-files", "Files", |_, _, _| {}))
-                .child(widgets::text_button(theme, "pick-folder", "Folder", |_, _, _| {})),
+                .child(widgets::text_button(&theme, "pick-files", "Files", |_, _, _| {}))
+                .child(widgets::text_button(&theme, "pick-folder", "Folder", |_, _, _| {})),
         )
         .child(
             div()

@@ -30,6 +30,7 @@ pub fn logo_with_spin(theme: Theme) -> impl IntoElement {
 pub fn render(theme: Theme, state: &State, _window: &mut Window, cx: &mut App) -> impl IntoElement {
     let snapshot = state.read(cx);
     let colors = theme.colors;
+    let theme = &theme;
     let alias = snapshot.alias();
     let running = snapshot.running;
     let port = snapshot.port;
@@ -44,7 +45,7 @@ pub fn render(theme: Theme, state: &State, _window: &mut Window, cx: &mut App) -
         .items_center()
         .justify_center()
         .gap(px(12.))
-        .child(logo_with_spin(theme))
+        .child(logo_with_spin(theme.clone()))
         .child(div().text_size(px(text::DISPLAY_SMALL)).text_color(colors.on_surface).child(alias))
         .child(
             div()
@@ -56,7 +57,7 @@ pub fn render(theme: Theme, state: &State, _window: &mut Window, cx: &mut App) -
             div()
                 .flex()
                 .gap(px(8.))
-                .child(widgets::outlined_button(theme, "web-share", "Web share", move |_, _, _| {}))
+                .child(widgets::outlined_button(&theme, "web-share", "Web share", move |_, _, _| {}))
                 .child(
                     div()
                         .text_size(px(text::BODY_SMALL))
@@ -84,7 +85,7 @@ pub fn render(theme: Theme, state: &State, _window: &mut Window, cx: &mut App) -
                     )
                     .child(
                         div().flex().gap(px(8.)).child(
-                            widgets::filled_button(theme, "accept", "Accept", |_, _, _| {}),
+                            widgets::filled_button(&theme, "accept", "Accept", |_, _, _| {}),
                         ),
                     ),
             )
