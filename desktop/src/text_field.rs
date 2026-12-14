@@ -2,10 +2,10 @@
 //! settings pages use: filled `secondaryContainer` box, 5px radius, 1px focus outline,
 //! keystrokes appended through the window's input handler (IME and key repeat included).
 
-use gpui::{App, Entity, FocusHandle, IntoElement, div, prelude::*, px};
+use gpui::{App, Entity, FocusHandle, prelude::*};
 use gpui::SharedString;
 
-use crate::theme::{self, Colors};
+
 
 /// A one-line text state shared with the form that owns it.
 #[derive(Clone)]

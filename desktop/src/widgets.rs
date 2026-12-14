@@ -1,9 +1,6 @@
 //! The handful of Material widgets the UI is built from, recreated on top of GPUI.
 
-use gpui::{
-    App, ClickEvent, ElementId, Entity, FontWeight, Hsla, IntoElement, MouseButton, Rgba,
-    SharedString, Window, div, prelude::*, px,
-};
+use gpui::{App, ClickEvent, ElementId, IntoElement, Rgba, SharedString, Window, div, prelude::*, px};
 
 use crate::theme::{self, Colors};
 

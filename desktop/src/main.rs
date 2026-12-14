@@ -13,7 +13,7 @@ use gpui::{
     Animation, AnimationExt, App, Bounds, Context, IntoElement, ParentElement, Render, SharedString, Styled,
     Transformation, Window, WindowBounds, WindowOptions, div, prelude::*, px, radians, svg,
 };
-use gpui_fast_platform as platform;
+use gpui_platform as platform;
 use widgets::Theme;
 
 struct Root {
@@ -101,7 +101,7 @@ fn main() {
                 |_window, cx| {
                     cx.new(|_| Root {
                         theme: Theme {
-                            colors: theme::LIGHT,
+                            colors: theme::light(),
                             font: SharedString::from("Noto Sans"),
                             icon_font: SharedString::from("Material Icons"),
                         },

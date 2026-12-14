@@ -34,7 +34,8 @@ pub struct Colors {
     pub scrim: Rgba,
 }
 
-pub const LIGHT: Colors = Colors {
+pub fn light() -> Colors {
+    Colors {
     brightness_dark: false,
     primary: rgb(0x006a60),
     on_primary: rgb(0xffffff),
@@ -60,9 +61,11 @@ pub const LIGHT: Colors = Colors {
     inverse_surface: rgb(0x2b3230),
     inverse_on_surface: rgb(0xecf2ef),
     scrim: rgb(0x000000),
-};
+    }
+}
 
-pub const DARK: Colors = Colors {
+pub fn dark() -> Colors {
+    Colors {
     brightness_dark: true,
     primary: rgb(0x82d5c8),
     on_primary: rgb(0x003731),
@@ -88,11 +91,12 @@ pub const DARK: Colors = Colors {
     inverse_surface: rgb(0xdde4e1),
     inverse_on_surface: rgb(0x2b3230),
     scrim: rgb(0x000000),
-};
+    }
+}
 
 impl Colors {
     pub fn new(dark: bool) -> Self {
-        if dark { DARK } else { LIGHT }
+        if dark { dark() } else { light() }
     }
 
     /// The logo color: the app tints `LocalSendLogo` with the theme primary.
