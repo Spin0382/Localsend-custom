@@ -24,5 +24,5 @@ uuid = { version = "1", features = ["v4"] }
 
 # The GPUI fork with rendering/layout optimizations. The lib name is `gpui`, so
 # imports stay `use gpui::*`; platform backends live in gpui-fast-platform.
-gpui = { package = "gpui-fast", version = "0.1" }
-gpui-fast-platform = "0.1"
+gpui = { package = "gpui-fast", version = "=0.1.22" }
+gpui-fast-platform = "=0.1.22"
