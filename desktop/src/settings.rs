@@ -383,6 +383,14 @@ pub fn render(
             toggle(
                 theme,
                 state,
+                "Create checksums",
+                "create-checksums",
+                settings.create_checksums,
+                |s, v| s.create_checksums = v,
+            ),
+            toggle(
+                theme,
+                state,
                 "Verify checksums",
                 "verify-checksums",
                 settings.verify_checksums,
@@ -453,6 +461,65 @@ pub fn render(
             crate::app::AppState::apply_timeout,
             cx,
         ));
+        let state_type = state.clone();
+        let mut type_buttons = div().flex().gap(px(4.));
+        for (name, value) in [
+            ("Desktop", "Desktop"),
+            ("Mobile", "Mobile"),
+            ("Web", "Web"),
+            ("Headless", "Headless"),
+            ("Server", "Server"),
+        ] {
+            let selected = settings.device_type.as_deref().unwrap_or("Desktop") == name;
+            let state_handle = state_type.clone();
+            let button: gpui::AnyElement = if selected {
+                widgets::filled_button(
+                    theme,
+                    format!("device-type-{name}"),
+                    name,
+                    move |_, _, cx| {
+                        state_handle.update(cx, |this, cx| {
+                            this.patch_settings(
+                                move |s: &mut Settings| s.device_type = Some(value.to_string()),
+                                cx,
+                            );
+                        });
+                    },
+                )
+                .into_any_element()
+            } else {
+                widgets::text_button(
+                    theme,
+                    format!("device-type-{name}"),
+                    name,
+                    move |_, _, cx| {
+                        state_handle.update(cx, |this, cx| {
+                            this.patch_settings(
+                                move |s: &mut Settings| s.device_type = Some(value.to_string()),
+                                cx,
+                            );
+                        });
+                    },
+                )
+                .into_any_element()
+            };
+            type_buttons = type_buttons.child(button);
+        }
+        network_entries.push(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .p_2()
+                .child(
+                    div()
+                        .text_size(px(text::BODY_LARGE))
+                        .text_color(colors.on_surface)
+                        .child("Device type"),
+                )
+                .child(type_buttons)
+                .into_any_element(),
+        );
     } else {
         network_entries.push(row(theme, "Port", &settings.port.to_string()));
         network_entries.push(row(

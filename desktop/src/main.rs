@@ -90,6 +90,7 @@ impl Render for Root {
                 .on_click(move |_, _window, cx| {
                     entity.update(cx, |this, cx| {
                         this.tab = target;
+                        this.page = None;
                         cx.notify();
                     });
                 })
@@ -149,10 +150,10 @@ impl Render for Root {
                             if this.page.is_some() {
                                 this.page = None;
                                 cx.notify();
-                            } else {
+                            } else if this.tab == Tab::Receive {
                                 let state_handle = this.state.clone();
                                 state_handle.update(cx, |s, cx| {
-                                    if s.pending.is_some() {
+                                    if s.editing_file.is_none() && s.pending.is_some() {
                                         s.answer(crate::network::Answer::Decline, cx);
                                     }
                                 });
@@ -161,10 +162,10 @@ impl Render for Root {
                     }
                     "enter" => {
                         entity_keys.update(cx, |this, cx| {
-                            if this.page.is_none() {
+                            if this.tab == Tab::Receive && this.page.is_none() {
                                 let state_handle = this.state.clone();
                                 state_handle.update(cx, |s, cx| {
-                                    if s.pending.is_some() {
+                                    if s.editing_file.is_none() && s.pending.is_some() {
                                         s.accept_selected(cx);
                                     }
                                 });

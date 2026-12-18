@@ -126,6 +126,7 @@ pub struct Settings {
     pub destination: Option<PathBuf>,
     pub auto_finish: bool,
     pub save_to_history: bool,
+    pub create_checksums: bool,
     pub verify_checksums: bool,
     pub encryption: bool,
     pub send_mode: SendMode,
@@ -160,6 +161,7 @@ impl Default for Settings {
             destination: None,
             auto_finish: false,
             save_to_history: true,
+            create_checksums: false,
             verify_checksums: true,
             encryption: true,
             send_mode: SendMode::Single,
@@ -264,6 +266,13 @@ impl Storage {
             return;
         }
         self.store.paired.push(fingerprint.to_uppercase());
+        self.save();
+    }
+
+    pub fn remove_paired(&mut self, fingerprint: &str) {
+        self.store
+            .paired
+            .retain(|paired| !paired.eq_ignore_ascii_case(fingerprint));
         self.save();
     }
 
@@ -410,6 +419,11 @@ impl Storage {
     }
 
     pub fn save(&self) {
+        // The fallback storage has no directory: it must not write into a
+        // shared temp path.
+        if self.dir.as_os_str().is_empty() {
+            return;
+        }
         let path = self.dir.join("desktop.json");
         let temp = path.with_extension("json.tmp");
         if let Ok(text) = serde_json::to_string_pretty(&self.store)
@@ -426,14 +440,13 @@ impl Storage {
 pub fn fallback() -> Storage {
     let cert = localsend::crypto::cert::generate_self_signed().expect("RSA key generation");
     let mut storage = Storage {
-        dir: std::env::temp_dir(),
+        dir: PathBuf::new(),
         store: Store::default(),
         fingerprint: cert.fingerprint,
         cert_pem: cert.certificate_pem,
         key_pem: cert.private_key_pem,
     };
     storage.store.settings.alias = Some(random_alias());
-    storage.save();
     storage
 }
 
@@ -530,5 +543,68 @@ mod tests {
         assert_eq!(back.settings.alias.as_deref(), Some("Test"));
         assert_eq!(back.settings.favorites.len(), 1);
         assert_eq!(back.settings.port, DEFAULT_PORT);
+    }
+}
+
+#[cfg(test)]
+mod more_tests {
+    use super::*;
+
+    fn temp_storage() -> Storage {
+        Storage {
+            dir: std::env::temp_dir().join(format!(
+                "localsend-desktop-storage-{}",
+                uuid::Uuid::new_v4()
+            )),
+            store: Store::default(),
+            fingerprint: "TEST".into(),
+            cert_pem: String::new(),
+            key_pem: String::new(),
+        }
+    }
+
+    #[test]
+    fn pairing_is_case_insensitive_and_removable() {
+        let mut storage = temp_storage();
+        assert!(!storage.is_paired("ab:cd"));
+        storage.add_paired("ab:cd");
+        assert!(storage.is_paired("AB:CD"));
+        storage.remove_paired("Ab:Cd");
+        assert!(!storage.is_paired("ab:cd"));
+    }
+
+    #[test]
+    fn storage_round_trips_through_disk() {
+        let mut storage = temp_storage();
+        std::fs::create_dir_all(&storage.dir).unwrap();
+        storage.store.settings.alias = Some("Disk Test".into());
+        storage.store.settings.create_checksums = true;
+        storage.add_paired("deadbeef");
+        storage.save();
+        let text = std::fs::read_to_string(storage.dir.join("desktop.json")).unwrap();
+        let store: Store = serde_json::from_str(&text).unwrap();
+        assert_eq!(store.settings.alias.as_deref(), Some("Disk Test"));
+        assert!(store.settings.create_checksums);
+        assert_eq!(store.paired, vec!["DEADBEEF".to_string()]);
+        let _ = std::fs::remove_dir_all(storage.dir);
+    }
+
+    #[test]
+    fn fallback_never_writes_into_the_temp_directory() {
+        let storage = fallback();
+        assert!(storage.dir.as_os_str().is_empty());
+        // save() is a no-op for the in-memory fallback.
+        storage.save();
+        assert!(!std::path::Path::new("desktop.json").exists());
+    }
+
+    #[test]
+    fn defaults_match_the_flutter_app() {
+        let settings = Settings::default();
+        assert_eq!(settings.port, DEFAULT_PORT);
+        assert!(settings.encryption);
+        assert!(settings.verify_checksums);
+        assert!(!settings.create_checksums);
+        assert_eq!(settings.quick_save, QuickSaveMode::Paired);
     }
 }

@@ -272,6 +272,7 @@ fn web_share(theme: &Theme, state: &State, cx: &mut App) -> impl IntoElement {
     let ips = app.local_ips.clone();
     let pending = app.web_pending.clone();
     let port = app.port;
+    let pin = app.current_web_pin();
     let c = theme.colors;
 
     let mut col = div().flex().flex_col().gap(px(12.));
@@ -306,10 +307,10 @@ fn web_share(theme: &Theme, state: &State, cx: &mut App) -> impl IntoElement {
                 ));
             }
         }
-        WebModeUi::Upload { pin } => {
+        WebModeUi::Upload { .. } => {
             let scheme = if settings.encryption { "https" } else { "http" };
             for ip in &ips {
-                let url = match pin {
+                let url = match &pin {
                     Some(pin) => format!("{scheme}://{ip}:{port}?pin={pin}"),
                     None => format!("{scheme}://{ip}:{port}"),
                 };
@@ -365,11 +366,28 @@ fn web_share(theme: &Theme, state: &State, cx: &mut App) -> impl IntoElement {
             }
             for ip in &ips {
                 let scheme = if settings.encryption { "https" } else { "http" };
-                col = col.child(theme.body(
-                    format!("{scheme}://{ip}:{port}"),
-                    c.on_surface_variant,
-                    text::BODY_SMALL,
-                ));
+                let url = match &pin {
+                    Some(pin) => format!("{scheme}://{ip}:{port}?pin={pin}"),
+                    None => format!("{scheme}://{ip}:{port}"),
+                };
+                let url_copy = url.clone();
+                col = col.child(
+                    theme
+                        .card()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .p(px(12.))
+                        .child(theme.body(url.clone(), c.on_surface, text::BODY_MEDIUM))
+                        .child(widgets::icon_button(
+                            theme,
+                            format!("web-download-copy-{ip}"),
+                            icons::CONTENT_COPY,
+                            move |_, _w, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(url_copy.clone()));
+                            },
+                        )),
+                );
             }
         }
     }
@@ -431,8 +449,38 @@ fn web_share(theme: &Theme, state: &State, cx: &mut App) -> impl IntoElement {
                     });
                 },
             ))
-            .child(theme.label("Accept uploads automatically", c.on_surface)),
+            .child(theme.label("Automatically accept requests", c.on_surface)),
     );
+    let pin_on = pin.is_some();
+    let state_pin = state.clone();
+    col = col.child(
+        div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(widgets::icon_button(
+                theme,
+                "web-require-pin",
+                if pin_on {
+                    icons::CHECK_CIRCLE
+                } else {
+                    icons::RADIO_BUTTON_UNCHECKED
+                },
+                move |_, _w, cx| {
+                    state_pin.update(cx, |this, cx| {
+                        if this.current_web_pin().is_some() {
+                            this.set_web_pin(None, cx);
+                        } else {
+                            this.generate_web_pin(cx);
+                        }
+                    });
+                },
+            ))
+            .child(theme.label("Require PIN", c.on_surface)),
+    );
+    if let Some(pin) = &pin {
+        col = col.child(note(theme, &format!("PIN: {pin}")));
+    }
 
     // Pending browser requests.
     for pending_req in &pending {
@@ -522,6 +570,7 @@ fn favorites(theme: &Theme, state: &State, root: &Entity<Root>, cx: &mut App) ->
         let fp = fav.fingerprint.clone();
         let host = fav.ip.clone().unwrap_or_default();
         let probe_port = fav.port;
+        let probe_https = fav.https;
         let detail = fav
             .ip
             .as_ref()
@@ -550,9 +599,7 @@ fn favorites(theme: &Theme, state: &State, root: &Entity<Root>, cx: &mut App) ->
                     "Send",
                     move |_, _w, cx| {
                         state_probe.update(cx, |this, cx| {
-                            this.manual_field.set(host_send.clone(), cx);
-                            this.manual_port_field.set(probe_port.to_string(), cx);
-                            this.discover_manual(cx);
+                            this.probe_host(host_send.clone(), probe_port, probe_https, cx);
                         });
                         root_probe.update(cx, |this, cx| {
                             this.page = Some(Page::ManualAddress);
@@ -1028,7 +1075,8 @@ fn network_interfaces(theme: &Theme, state: &State, cx: &mut App) -> impl IntoEl
         .child(note(
             theme,
             "LocalSend uses the addresses of the network interfaces below to discover and reach other devices. \
-             Patterns are IPv4/IPv6 subnets like 192.168.0.0/24; an empty whitelist matches everything.",
+             Patterns are exact addresses or * wildcards like 192.168.1.* (a wildcard does not cross a dot); \
+             an empty whitelist matches everything.",
         ))
         .child(section(theme, "Interfaces in use"));
 

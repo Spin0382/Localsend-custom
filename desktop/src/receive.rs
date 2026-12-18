@@ -95,6 +95,8 @@ pub fn render(
     let state_info = state.clone();
     let state_accept = state.clone();
     let state_pair = state.clone();
+    let state_notice = state.clone();
+    let state_message = state.clone();
     let state_decline = state.clone();
     let state_cancel = state.clone();
     let state_dest = state.clone();
@@ -192,8 +194,24 @@ pub fn render(
                     el.child(
                         theme
                             .card()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
                             .p_4()
-                            .child(theme.body(msg, colors.on_surface, text::BODY_MEDIUM)),
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .child(theme.body(msg, colors.on_surface, text::BODY_MEDIUM)),
+                            )
+                            .child(widgets::icon_button(
+                                theme,
+                                "notice-close",
+                                icons::CLOSE,
+                                move |_, _, cx| {
+                                    state_notice
+                                        .update(cx, |this, cx| this.clear_notice(cx));
+                                },
+                            )),
                     )
                 })
                 .when_some(pending, |el, request| {
@@ -349,7 +367,7 @@ pub fn render(
                                 let state_handle = state_pair.clone();
                                 move |_, _, cx| {
                                     state_handle.update(cx, |this, cx| {
-                                        this.answer(Answer::AcceptAndPair, cx);
+                                        this.accept_selected_and_pair(cx);
                                     });
                                 }
                             },
@@ -378,6 +396,7 @@ pub fn render(
                             .child(
                                 div()
                                     .flex()
+                                    .items_center()
                                     .gap(px(8.))
                                     .child(widgets::text_button(theme, "message-copy", "Copy", move |_, _w, cx| {
                                         cx.write_to_clipboard(ClipboardItem::new_string(copy_text.clone()));
@@ -386,7 +405,16 @@ pub fn render(
                                         r.child(widgets::text_button(theme, "message-open", "Open", move |_, _w, _cx| {
                                             open_with_system(std::path::Path::new(open_text.trim()));
                                         }))
-                                    }),
+                                    })
+                                    .child(div().flex_1())
+                                    .child(widgets::icon_button(
+                                        theme,
+                                        "message-close",
+                                        icons::CLOSE,
+                                        move |_, _, cx| {
+                                            state_message.update(cx, |this, cx| this.clear_message(cx));
+                                        },
+                                    )),
                             ),
                     )
                 })

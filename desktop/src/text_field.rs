@@ -91,8 +91,9 @@ impl TextField {
 
     /// Handles one keystroke; returns true when the field consumed it.
     pub fn key_down(&self, keystroke: &gpui::Keystroke, cx: &mut App) -> bool {
-        if keystroke.key == "v" && keystroke.modifiers.control {
+        if keystroke.key == "v" && (keystroke.modifiers.control || keystroke.modifiers.platform) {
             if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                let text = single_line(&text);
                 self.text.update(cx, |t, cx| {
                     t.push_str(&text);
                     cx.notify();
@@ -102,7 +103,7 @@ impl TextField {
             return false;
         }
         match keystroke.key.as_str() {
-            "backspace" => {
+            "backspace" | "delete" => {
                 self.text.update(cx, |t, cx| {
                     t.pop();
                     cx.notify();
@@ -117,8 +118,12 @@ impl TextField {
                     && !keystroke.modifiers.control
                     && !keystroke.modifiers.platform
                 {
+                    let c = single_line(c);
+                    if c.is_empty() {
+                        return false;
+                    }
                     self.text.update(cx, |t, cx| {
-                        t.push_str(c);
+                        t.push_str(&c);
                         cx.notify();
                     });
                     true
@@ -128,4 +133,9 @@ impl TextField {
             }
         }
     }
+}
+
+/// A single-line input drops line breaks from paste and IME input.
+fn single_line(text: &str) -> String {
+    text.chars().filter(|c| *c != '\n' && *c != '\r').collect()
 }

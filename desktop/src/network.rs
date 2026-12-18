@@ -5,12 +5,12 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use bytes::Bytes;
-use futures_util::StreamExt;
+use futures_util::{FutureExt, StreamExt};
 use localsend::discovery::{
     DeviceChannel, DeviceIdentity, DiscoveryConfig, DiscoveryEvent, DiscoveryHandle, HttpChannel,
     StatefulDevice,
@@ -32,7 +32,7 @@ use localsend::util::interface::{InterfaceFilter, local_interface_addresses};
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
-use crate::storage::{Favorite, HistoryEntry, QuickSaveMode, Storage};
+use crate::storage::{Favorite, QuickSaveMode, Storage};
 
 /// One small text file carries its content in `preview`; nothing to download.
 pub const MAX_MESSAGE_BYTES: usize = 16 * 1024;
@@ -122,13 +122,97 @@ impl ReceiveProgress {
 
 /// What the user decided about the pending request. The server loop owns the
 /// responder; the app only fills this slot.
+#[derive(Debug)]
 pub enum Answer {
     Accept(HashSet<String>),
-    /// Accept the given file ids under new names (id -> name).
-    AcceptRenamed(HashMap<String, String>),
+    /// Accept the given file ids, some under new names (id -> name).
+    AcceptRenamed {
+        ids: HashSet<String>,
+        renames: HashMap<String, String>,
+    },
+    /// Accept the selected files and remember the verified sender as paired.
+    AcceptAndPair {
+        ids: HashSet<String>,
+        renames: HashMap<String, String>,
+    },
     Decline,
-    /// Accept all files and remember the (verified) sender.
-    AcceptAndPair,
+}
+
+/// Builds the answer for the receive UI. The selection is always explicit, so
+/// deselecting everything accepts nothing instead of everything.
+pub fn answer_for_selection(
+    selected: &HashSet<String>,
+    renames: &HashMap<String, String>,
+    pair: bool,
+) -> Answer {
+    let renames: HashMap<String, String> = renames
+        .iter()
+        .filter(|(id, _)| selected.contains(*id))
+        .map(|(id, name)| (id.clone(), name.clone()))
+        .collect();
+    if pair {
+        Answer::AcceptAndPair {
+            ids: selected.clone(),
+            renames,
+        }
+    } else if renames.is_empty() {
+        Answer::Accept(selected.clone())
+    } else {
+        Answer::AcceptRenamed {
+            ids: selected.clone(),
+            renames,
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct DecisionPlan {
+    ids: HashSet<String>,
+    renames: HashMap<String, String>,
+    pair: bool,
+}
+
+/// Filters a decision to offered file ids and drops pairing from an
+/// unverified sender.
+fn resolve_answer(
+    answer: Answer,
+    offered: &[(String, FileDto)],
+    verified: bool,
+) -> Option<DecisionPlan> {
+    let offered_ids: HashSet<String> = offered.iter().map(|(id, _)| id.clone()).collect();
+    let plan = match answer {
+        Answer::Decline => return None,
+        Answer::Accept(ids) => DecisionPlan {
+            ids,
+            renames: HashMap::new(),
+            pair: false,
+        },
+        Answer::AcceptRenamed { ids, renames } => DecisionPlan {
+            ids,
+            renames,
+            pair: false,
+        },
+        Answer::AcceptAndPair { ids, renames } => DecisionPlan {
+            ids,
+            renames,
+            pair: verified,
+        },
+    };
+    let ids: HashSet<String> = plan
+        .ids
+        .into_iter()
+        .filter(|id| offered_ids.contains(id))
+        .collect();
+    let renames = plan
+        .renames
+        .into_iter()
+        .filter(|(id, _)| ids.contains(id))
+        .collect();
+    Some(DecisionPlan {
+        ids,
+        renames,
+        pair: plan.pair && !offered_ids.is_empty(),
+    })
 }
 
 /// A slot the server loop polls for answers: (session id, answer), so a
@@ -261,12 +345,17 @@ pub struct Network {
     web_choice: Arc<std::sync::Mutex<WebChoice>>,
     /// Sources for web-download file requests, by file id.
     web_sources: Arc<std::sync::Mutex<HashMap<String, FileSource>>>,
-    /// Answers to web download requests: (session id, accept).
-    web_answer: Arc<std::sync::Mutex<Option<(String, bool)>>>,
+    /// Answers to web download requests, keyed by session id.
+    web_answer: Arc<std::sync::Mutex<HashMap<String, bool>>>,
     /// Folder for the next receive session when set by the user.
     receive_destination: Arc<std::sync::Mutex<Option<PathBuf>>>,
+    /// The latest settings, shared with the server loop so favorites and
+    /// paired devices take effect without restarting the server.
+    storage: Arc<std::sync::Mutex<Option<Storage>>>,
     /// Last storage the network was started with; restarts reuse it.
     current: Option<Storage>,
+    /// Target IP of the running send, checked against CancelReceived.
+    send_peer_ip: Arc<std::sync::Mutex<Option<std::net::IpAddr>>>,
 }
 
 impl Network {
@@ -284,9 +373,11 @@ impl Network {
             send_session: Arc::new(std::sync::Mutex::new(None)),
             web_choice: Arc::new(std::sync::Mutex::new(WebChoice::Disabled)),
             web_sources: Arc::new(std::sync::Mutex::new(HashMap::new())),
-            web_answer: Arc::new(std::sync::Mutex::new(None)),
+            web_answer: Arc::new(std::sync::Mutex::new(HashMap::new())),
             receive_destination: Arc::new(std::sync::Mutex::new(None)),
+            storage: Arc::new(std::sync::Mutex::new(None)),
             current: None,
+            send_peer_ip: Arc::new(std::sync::Mutex::new(None)),
         }
     }
 
@@ -297,13 +388,14 @@ impl Network {
     /// Starts the HTTP server and discovery with the stored settings.
     pub async fn start(&mut self, storage: &Storage) -> anyhow::Result<()> {
         self.current = Some(storage.clone());
-        self.start_server(storage).await?;
+        *self.storage.lock().unwrap() = Some(storage.clone());
+        let result = self.start_server(storage).await;
         self.start_discovery(storage).await;
         self.refresh(
             &storage.settings().favorites.clone(),
             storage.settings().port,
         );
-        Ok(())
+        result
     }
 
     /// Creates discovery with the given storage: the multicast device
@@ -454,6 +546,9 @@ impl Network {
             send_by_peer: Arc::clone(&self.send_by_peer),
             send_session: Arc::clone(&self.send_session),
             receive_destination: Arc::clone(&self.receive_destination),
+            storage: Arc::clone(&self.storage),
+            send_peer_ip: Arc::clone(&self.send_peer_ip),
+            in_flight_uploads: Arc::new(AtomicUsize::new(0)),
         };
         tokio::spawn(async move {
             while let Some(event) = server_rx.recv().await {
@@ -468,15 +563,18 @@ impl Network {
     /// stopped and recreated with the new storage.
     pub async fn restart_server(&mut self, storage: &Storage) -> anyhow::Result<()> {
         self.current = Some(storage.clone());
+        *self.storage.lock().unwrap() = Some(storage.clone());
         self.stop_discovery().await;
         self.stop_server().await;
-        self.start_server(storage).await?;
+        let result = self.start_server(storage).await;
+        // Discovery is independent of the HTTP bind: keep it alive so the
+        // user can still see devices and fix the setting that failed.
         self.start_discovery(storage).await;
         self.refresh(
             &storage.settings().favorites.clone(),
             storage.settings().port,
         );
-        Ok(())
+        result
     }
 
     async fn stop_server(&mut self) {
@@ -559,26 +657,20 @@ impl Network {
 
     // ---- receiving -----------------------------------------------------
 
-    /// Hands the user's decision to the server loop. `Answer::Accept` with an
-    /// empty set means "everything offered".
-    pub fn answer(&self, answer: Answer) {
+    /// Hands the user's decision to the server loop. The empty selection stays
+    /// empty: core answers 204 and transfers nothing.
+    pub fn answer(&self, session_id: Option<String>, answer: Answer) {
         let mut pending = self.shared.pending.lock().unwrap();
-        let session_id = pending.as_ref().map(|request| request.session_id.clone());
-        let answer = match answer {
-            Answer::Accept(ids) if ids.is_empty() => {
-                let offered = pending
-                    .as_ref()
-                    .map(|request| request.files.iter().map(|(id, _)| id.clone()).collect())
-                    .unwrap_or_default();
-                Answer::Accept(offered)
-            }
-            other => other,
-        };
-        *pending = None;
+        let session_id =
+            session_id.or_else(|| pending.as_ref().map(|request| request.session_id.clone()));
+        if let Some(request) = pending.as_ref()
+            && session_id.as_deref() == Some(request.session_id.as_str())
+        {
+            *pending = None;
+        }
         drop(pending);
         // Tag the answer with its session: a late answer must not be
-        // consumed by the next request, and with no pending request there
-        // is nothing to answer.
+        // consumed by the next request.
         if let Some(session_id) = session_id {
             *self.answer.lock().unwrap() = Some((session_id, answer));
         }
@@ -598,40 +690,18 @@ impl Network {
         });
     }
 
-    /// Appends the history entry of a finished receive and persists it.
-    pub fn remember_receive(&self, storage: &mut Storage, state: &ReceiveState) {
-        if !storage.settings().save_to_history {
-            return;
-        }
-        let entries = state
-            .progress
-            .files
-            .iter()
-            .filter_map(|(id, file)| {
-                state.progress.done.get(id).map(|path| HistoryEntry {
-                    file_name: file.file_name.clone(),
-                    file_type: file.file_type.clone(),
-                    path: path.display().to_string(),
-                    file_size: file.size,
-                    sender_alias: state.alias.clone(),
-                    timestamp: std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map(|d| d.as_secs())
-                        .unwrap_or_default(),
-                })
-            })
-            .collect::<Vec<_>>();
-        if !entries.is_empty() {
-            storage.push_history(entries);
-        }
-    }
-
     // ---- sending -------------------------------------------------------
 
     /// Sends `payload` to `device`; progress and the outcome arrive as events.
     pub fn send(&self, storage: Storage, device: StatefulDevice, payload: Payload) {
         let tx = self.tx.clone();
         let discovery = self.discovery.clone();
+        let target_ip = device
+            .get_best_channel()
+            .and_then(|channel| channel.http())
+            .and_then(|http| http.host.split('%').next())
+            .and_then(|host| host.parse::<std::net::IpAddr>().ok());
+        *self.send_peer_ip.lock().unwrap() = target_ip;
         self.send_by_peer.store(false, Ordering::Relaxed);
         *self.send_session.lock().unwrap() = None;
         let cancel = SendStop {
@@ -641,18 +711,25 @@ impl Network {
         *self.send_cancel.lock().unwrap() = Some(cancel.token.clone());
         let cancel_slot = Arc::clone(&self.send_cancel);
         let session_slot = Arc::clone(&self.send_session);
+        let peer_ip_slot = Arc::clone(&self.send_peer_ip);
         let cancel_for_task = cancel.clone();
         tokio::spawn(async move {
-            let (success, lines, dialed) = send_inner(
+            let result = std::panic::AssertUnwindSafe(send_inner(
                 &tx,
                 &storage,
                 device,
                 payload,
                 cancel_for_task,
                 &session_slot,
-            )
+            ))
+            .catch_unwind()
             .await;
+            let (success, lines, dialed) = match result {
+                Ok(value) => value,
+                Err(_) => (false, vec!["Send failed unexpectedly".to_string()], None),
+            };
             *session_slot.lock().unwrap() = None;
+            *peer_ip_slot.lock().unwrap() = None;
             *cancel_slot.lock().unwrap() = None;
             // Rank the device's channels by what the first request showed.
             if let (Some(discovery), Some((fingerprint, channel, result))) = (discovery, dialed) {
@@ -743,20 +820,18 @@ impl Network {
                                 if decision_tx.is_closed() {
                                     break None;
                                 }
-                                let taken = {
-                                    let mut slot = answer2.lock().unwrap();
-                                    if slot.as_ref().is_some_and(|(id, _)| *id == session2) {
-                                        slot.take()
-                                    } else {
-                                        None
-                                    }
-                                };
-                                if taken.is_some() {
-                                    break taken;
+                                let taken = answer2.lock().unwrap().remove(&session2);
+                                if let Some(accepted) = taken {
+                                    break Some(accepted);
                                 }
                                 tokio::time::sleep(Duration::from_millis(50)).await;
                             };
-                            let Some((_, accepted)) = decision else {
+                            let Some(accepted) = decision else {
+                                shared2
+                                    .web_pending
+                                    .lock()
+                                    .unwrap()
+                                    .retain(|p| p.session_id != session2);
                                 return;
                             };
                             mark_web_pending(&shared2, &session2, accepted);
@@ -797,6 +872,7 @@ impl Network {
             self.web_sources.lock().unwrap().clear();
         }
         self.shared.web_pending.lock().unwrap().clear();
+        self.web_answer.lock().unwrap().clear();
         *self.web_choice.lock().unwrap() = choice;
         if let Some(storage) = self.current.clone()
             && let Err(err) = self.restart_server(&storage).await
@@ -807,7 +883,7 @@ impl Network {
 
     /// Answers a pending web download request.
     pub fn answer_web(&self, session_id: String, accept: bool) {
-        *self.web_answer.lock().unwrap() = Some((session_id, accept));
+        self.web_answer.lock().unwrap().insert(session_id, accept);
     }
 
     /// Probes the given hosts (manual address / favorites) and publishes
@@ -866,7 +942,7 @@ pub(crate) fn interface_filter(settings: &crate::storage::Settings) -> Interface
 
 struct ServerLoop {
     net_tx: mpsc::UnboundedSender<NetworkEvent>,
-    storage: Storage,
+    storage: Arc<std::sync::Mutex<Option<Storage>>>,
     pending: Arc<std::sync::Mutex<Option<PendingRequest>>>,
     answer: AnswerSlot,
     receive: Arc<std::sync::Mutex<Option<ReceiveState>>>,
@@ -874,6 +950,8 @@ struct ServerLoop {
     send_by_peer: Arc<AtomicBool>,
     send_session: Arc<std::sync::Mutex<Option<String>>>,
     receive_destination: Arc<std::sync::Mutex<Option<PathBuf>>>,
+    send_peer_ip: Arc<std::sync::Mutex<Option<std::net::IpAddr>>>,
+    in_flight_uploads: Arc<AtomicUsize>,
 }
 
 impl ServerLoop {
@@ -899,9 +977,19 @@ impl ServerLoop {
             }
             ServerEventV2::SessionEnd { session_id, reason } => {
                 let cancelled = matches!(reason, SessionEndReasonV2::Cancelled);
-                let _ = self.net_tx.send(NetworkEvent::ReceiveEnded {
-                    session_id,
-                    cancelled,
+                let tx = self.net_tx.clone();
+                let in_flight = Arc::clone(&self.in_flight_uploads);
+                // SessionEnd can arrive before the receive task has recorded
+                // the last finished file; wait until every upload has updated
+                // the snapshot before reporting the end.
+                tokio::spawn(async move {
+                    while in_flight.load(Ordering::SeqCst) > 0 {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                    let _ = tx.send(NetworkEvent::ReceiveEnded {
+                        session_id,
+                        cancelled,
+                    });
                 });
             }
             ServerEventV2::PrepareUploadAborted { session_id } => {
@@ -911,10 +999,15 @@ impl ServerLoop {
                     let _ = self.net_tx.send(NetworkEvent::Pending(None));
                 }
             }
-            ServerEventV2::CancelReceived { session_id, .. } => {
+            ServerEventV2::CancelReceived { ip, session_id } => {
                 let ours =
                     self.send_session.lock().unwrap().as_deref() == Some(session_id.as_str());
-                if ours {
+                let from_target = self
+                    .send_peer_ip
+                    .lock()
+                    .unwrap()
+                    .is_some_and(|target| target == ip.ip);
+                if ours && from_target {
                     self.send_by_peer.store(true, Ordering::Relaxed);
                     if let Some(token) = self.send_cancel.lock().unwrap().clone() {
                         token.cancel();
@@ -942,13 +1035,17 @@ impl ServerLoop {
         if decision_tx.is_closed() {
             return;
         }
+        let Some(storage) = self.storage.lock().unwrap().clone() else {
+            return;
+        };
+        let settings = storage.settings();
         // With encryption off the fingerprint is only self-reported.
-        let verified = sender_fingerprint.is_some() && self.storage.settings().encryption;
+        let verified = sender_fingerprint.is_some() && settings.encryption;
         let paired = verified
             && sender_fingerprint
                 .as_deref()
-                .is_some_and(|fingerprint| self.storage.is_paired(fingerprint));
-        let quick_save = match self.storage.settings().quick_save {
+                .is_some_and(|fingerprint| storage.is_paired(fingerprint));
+        let quick_save = match settings.quick_save {
             QuickSaveMode::On => true,
             QuickSaveMode::Paired => paired,
             QuickSaveMode::Off => false,
@@ -971,11 +1068,31 @@ impl ServerLoop {
         let alias = info.alias.clone();
 
         if quick_save {
-            // Quick save: accepted without asking (paired senders, or anyone
-            // when quick save is fully on).
             let ids: HashSet<String> = listed.iter().map(|(id, _)| id.clone()).collect();
-            let _ = decision_tx.send(PrepareUploadDecisionV2::Accept(ids));
-            self.start_receive(session_id, alias, listed);
+            // Install the receive state before telling core to start, or the
+            // first FileUpload can arrive before there is anywhere to put it.
+            *self.receive.lock().unwrap() = Some(ReceiveState {
+                session_id: session_id.clone(),
+                alias,
+                progress: ReceiveProgress {
+                    files: listed,
+                    ..Default::default()
+                },
+                started: Instant::now(),
+            });
+            if decision_tx
+                .send(PrepareUploadDecisionV2::Accept(ids))
+                .is_ok()
+            {
+                let _ = self
+                    .net_tx
+                    .send(NetworkEvent::ReceiveStarted { session_id });
+            } else {
+                let mut slot = self.receive.lock().unwrap();
+                if slot.as_ref().is_some_and(|s| s.session_id == session_id) {
+                    *slot = None;
+                }
+            }
             return;
         }
 
@@ -1004,7 +1121,11 @@ impl ServerLoop {
         let session_for_state = request.session_id.clone();
         let alias_for_state = request.alias.clone();
         let files_for_state = request.files.clone();
-        let pairable = sender_fingerprint.clone();
+        let pairable = if verified {
+            sender_fingerprint.clone()
+        } else {
+            None
+        };
         tokio::spawn(async move {
             let decision = loop {
                 if decision_tx.is_closed() {
@@ -1041,24 +1162,20 @@ impl ServerLoop {
                 let _ = net_tx.send(NetworkEvent::Pending(None));
                 return;
             };
-            let (ids, pair, renames) = match decision {
-                Answer::Decline => {
-                    let _ = decision_tx.send(PrepareUploadDecisionV2::Decline);
-                    return;
-                }
-                Answer::Accept(chosen) => (chosen, false, HashMap::new()),
-                Answer::AcceptRenamed(named) => {
-                    let ids = named.keys().cloned().collect();
-                    (ids, false, named)
-                }
-                Answer::AcceptAndPair => (
-                    files_for_state.iter().map(|(id, _)| id.clone()).collect(),
-                    true,
-                    HashMap::new(),
-                ),
+            let Some(plan) = resolve_answer(decision, &files_for_state, verified) else {
+                let _ = decision_tx.send(PrepareUploadDecisionV2::Decline);
+                let _ = net_tx.send(NetworkEvent::Pending(None));
+                return;
             };
+            let DecisionPlan { ids, renames, pair } = plan;
+            if ids.is_empty() {
+                let _ = decision_tx.send(PrepareUploadDecisionV2::Accept(ids));
+                let _ = net_tx.send(NetworkEvent::Pending(None));
+                return;
+            }
             let files_for_state = files_for_state
                 .into_iter()
+                .filter(|(id, _)| ids.contains(id))
                 .map(|(id, mut file)| {
                     if let Some(name) = renames.get(&id) {
                         file.file_name = name.clone();
@@ -1066,7 +1183,16 @@ impl ServerLoop {
                     (id, file)
                 })
                 .collect::<Vec<(String, FileDto)>>();
-            // No receive state (and no pairing) if the sender is gone.
+            // Install the state before accepting so the first upload finds it.
+            *receive.lock().unwrap() = Some(ReceiveState {
+                session_id: session_for_state.clone(),
+                alias: alias_for_state,
+                progress: ReceiveProgress {
+                    files: files_for_state,
+                    ..Default::default()
+                },
+                started: Instant::now(),
+            });
             if decision_tx
                 .send(PrepareUploadDecisionV2::Accept(ids))
                 .is_ok()
@@ -1074,36 +1200,21 @@ impl ServerLoop {
                 if pair && let Some(fingerprint) = pairable {
                     let _ = net_tx.send(NetworkEvent::Paired(fingerprint));
                 }
-                *receive.lock().unwrap() = Some(ReceiveState {
-                    session_id: session_for_state.clone(),
-                    alias: alias_for_state,
-                    progress: ReceiveProgress {
-                        files: files_for_state,
-                        ..Default::default()
-                    },
-                    started: Instant::now(),
-                });
                 let _ = net_tx.send(NetworkEvent::Pending(None));
                 let _ = net_tx.send(NetworkEvent::ReceiveStarted {
                     session_id: session_for_state,
                 });
+            } else {
+                let mut slot = receive.lock().unwrap();
+                if slot
+                    .as_ref()
+                    .is_some_and(|s| s.session_id == session_for_state)
+                {
+                    *slot = None;
+                }
+                let _ = net_tx.send(NetworkEvent::Pending(None));
             }
         });
-    }
-
-    fn start_receive(&self, session_id: String, alias: String, files: Vec<(String, FileDto)>) {
-        *self.receive.lock().unwrap() = Some(ReceiveState {
-            session_id: session_id.clone(),
-            alias,
-            progress: ReceiveProgress {
-                files,
-                ..Default::default()
-            },
-            started: Instant::now(),
-        });
-        let _ = self
-            .net_tx
-            .send(NetworkEvent::ReceiveStarted { session_id });
     }
 
     fn file_upload(
@@ -1113,54 +1224,72 @@ impl ServerLoop {
         file: FileDto,
         target_tx: oneshot::Sender<FileUploadTarget>,
     ) {
-        let destination = self
-            .receive_destination
-            .lock()
-            .unwrap()
-            .clone()
-            .unwrap_or_else(|| self.storage.destination());
-        let path = match create_unique(&destination, &file.file_name) {
-            Ok(path) => path,
-            Err(err) => {
-                let _ = self.net_tx.send(NetworkEvent::Log(format!(
-                    "Could not create {}: {err}",
-                    file.file_name
-                )));
-                return;
-            }
-        };
-        let progress = Arc::new(AtomicU64::new(0));
-        {
+        let (path, progress, effective_name) = {
             let mut state = self.receive.lock().unwrap();
             let Some(state) = state.as_mut().filter(|s| s.session_id == session_id) else {
                 // Unknown session: dropping the responder fails the request.
                 return;
             };
+            let effective_name = state
+                .progress
+                .files
+                .iter()
+                .find(|(id, _)| id == &file_id)
+                .map(|(_, file)| file.file_name.clone())
+                .unwrap_or_else(|| file.file_name.clone());
+            let destination = self
+                .receive_destination
+                .lock()
+                .unwrap()
+                .clone()
+                .or_else(|| {
+                    self.storage
+                        .lock()
+                        .unwrap()
+                        .as_ref()
+                        .map(Storage::destination)
+                })
+                .unwrap_or_else(|| PathBuf::from("."));
+            let path = match create_unique(&destination, &effective_name) {
+                Ok(path) => path,
+                Err(err) => {
+                    let _ = self.net_tx.send(NetworkEvent::Log(format!(
+                        "Could not create {effective_name}: {err}"
+                    )));
+                    return;
+                }
+            };
+            let progress = Arc::new(AtomicU64::new(0));
             state
                 .progress
                 .bytes
                 .insert(file_id.clone(), progress.clone());
-        }
+            (path, progress, effective_name)
+        };
 
+        self.in_flight_uploads.fetch_add(1, Ordering::SeqCst);
         let net_tx = self.net_tx.clone();
         let receive = Arc::clone(&self.receive);
+        let in_flight = Arc::clone(&self.in_flight_uploads);
         tokio::spawn(async move {
             let result = receive_into(path.clone(), progress, target_tx).await;
-            let mut state = receive.lock().unwrap();
-            if let Some(state) = state.as_mut().filter(|s| s.session_id == session_id) {
-                match result {
-                    Ok(()) => {
-                        state.progress.done.insert(file_id, path);
-                    }
-                    Err(err) => {
-                        let _ = net_tx.send(NetworkEvent::Log(format!(
-                            "Failed to receive {}: {err}",
-                            file.file_name
-                        )));
-                        state.progress.failed.insert(file_id, err);
+            {
+                let mut state = receive.lock().unwrap();
+                if let Some(state) = state.as_mut().filter(|s| s.session_id == session_id) {
+                    match result {
+                        Ok(()) => {
+                            state.progress.done.insert(file_id, path);
+                        }
+                        Err(err) => {
+                            let _ = net_tx.send(NetworkEvent::Log(format!(
+                                "Failed to receive {effective_name}: {err}"
+                            )));
+                            state.progress.failed.insert(file_id, err);
+                        }
                     }
                 }
             }
+            in_flight.fetch_sub(1, Ordering::SeqCst);
             let _ = net_tx.send(NetworkEvent::ReceiveProgress);
         });
     }
@@ -1182,20 +1311,56 @@ impl Clone for SendStop {
     }
 }
 
+/// Splits a peer-supplied path into safe components, keeping the directory
+/// structure of folder transfers but never allowing parent traversal or
+/// absolute paths.
+fn relative_components(file_name: &str) -> Result<Vec<String>, String> {
+    if file_name.starts_with('/') || file_name.starts_with('\\') {
+        return Err("Path traversal detected".to_string());
+    }
+    let mut components = Vec::new();
+    for part in file_name.split(['/', '\\']) {
+        if part.is_empty() || part == "." {
+            continue;
+        }
+        if part == ".." {
+            return Err("Path traversal detected".to_string());
+        }
+        if components.is_empty() && part.contains(':') {
+            // Windows drive prefix or a URL-style name, not a relative file.
+            return Err("Path traversal detected".to_string());
+        }
+        components.push(filename::sanitize(part, Rules::current()));
+    }
+    if components.is_empty() {
+        components.push(filename::sanitize("", Rules::current()));
+    }
+    Ok(components)
+}
+
 /// Creates the destination file without ever overwriting, like the app does.
+/// The peer-supplied name may contain directories for a folder transfer.
 pub fn create_unique(dir: &std::path::Path, file_name: &str) -> std::io::Result<PathBuf> {
-    let name = filename::sanitize_path(file_name, Rules::current());
+    let components = relative_components(file_name)
+        .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidInput, err))?;
+    let (name, parents) = components
+        .split_last()
+        .expect("relative_components is never empty");
+    let parent = parents
+        .iter()
+        .fold(dir.to_path_buf(), |path, component| path.join(component));
+    std::fs::create_dir_all(&parent)?;
     let (stem, extension) = match name.rsplit_once('.') {
         Some((stem, extension)) if !stem.is_empty() => (stem, format!(".{extension}")),
         _ => (name.as_str(), String::new()),
     };
-    let mut path = dir.join(&name);
+    let mut path = parent.join(name);
     let mut i = 0;
     loop {
         match std::fs::File::create_new(&path) {
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
                 i += 1;
-                path = dir.join(format!("{stem} ({i}){extension}"));
+                path = parent.join(format!("{stem} ({i}){extension}"));
             }
             result => return result.map(|_| path),
         }
@@ -1298,7 +1463,29 @@ async fn send_inner(
     let offered = payload.files.len();
     let is_message = offered == 1 && payload.files.values().all(|file| file.preview.is_some());
     let mut sources = payload.sources;
-    let files = payload.files;
+    let mut files = payload.files;
+    if storage.settings().create_checksums {
+        for (id, file) in files.iter_mut() {
+            let result = match sources.get(id) {
+                Some(FileSource::Path(path)) => localsend::crypto::hash::sha256_file_content(
+                    FileContent::Path(path.clone()),
+                    &stop.token,
+                    |_| {},
+                )
+                .await
+                .map_err(|err| err.to_string()),
+                Some(FileSource::Bytes(bytes)) => Ok(localsend::crypto::hash::sha256_hex(bytes)),
+                None => continue,
+            };
+            match result {
+                Ok(hash) => file.sha256 = Some(hash),
+                Err(err) => {
+                    log(format!("Could not hash {}: {err}", file.file_name));
+                    return (false, lines, None);
+                }
+            }
+        }
+    }
     let prepared = client
         .prepare_upload(
             protocol,
@@ -1363,7 +1550,22 @@ async fn send_inner(
         ));
     }
 
-    let mut ids: Vec<String> = response.files.keys().cloned().collect();
+    let mut ids: Vec<String> = response
+        .files
+        .keys()
+        .filter(|id| files.contains_key(*id))
+        .cloned()
+        .collect();
+    if ids.len() != response.files.len() {
+        log(format!(
+            "ignored {} unknown file id(s) from the receiver",
+            response.files.len() - ids.len()
+        ));
+    }
+    if ids.is_empty() {
+        log("Everything was declined".into());
+        return (false, lines, None);
+    }
     ids.sort_by_key(|id| files[id].file_name.clone());
 
     let started = Instant::now();
@@ -1371,7 +1573,9 @@ async fn send_inner(
     let mut sent_bytes = 0u64;
     for file_id in ids {
         let token = response.files[&file_id].clone();
-        let file = files[&file_id].clone();
+        let Some(file) = files.get(&file_id).cloned() else {
+            continue;
+        };
         let content = match sources.remove(&file_id) {
             Some(FileSource::Path(path)) => FileContent::Path(path),
             Some(FileSource::Bytes(bytes)) => {
@@ -1379,7 +1583,10 @@ async fn send_inner(
                 let _ = bytes_tx.try_send(bytes);
                 FileContent::Stream(bytes_rx)
             }
-            None => continue,
+            None => {
+                log(format!("No content for {}", file.file_name));
+                continue;
+            }
         };
         let base = sent_bytes;
         let tx_progress = tx.clone();
@@ -1505,8 +1712,13 @@ pub enum NetCommand {
     /// Port, PIN, encryption and the other server settings are fixed at
     /// start, so any change restarts server and discovery.
     Restart(Storage),
-    Answer(Answer),
-    Refresh,
+    Answer {
+        session_id: Option<String>,
+        answer: Answer,
+    },
+    /// New settings without restarting: favorites, pairing, send mode.
+    UpdateStorage(Storage),
+    Refresh(Storage),
     CancelReceive,
     /// The UI recorded the finished receive; drop its snapshot.
     FinishReceive(String),
@@ -1560,14 +1772,20 @@ pub async fn run_commands(
                 }
                 current = Some(storage);
             }
-            NetCommand::Answer(answer) => network.answer(answer),
-            NetCommand::Refresh => {
-                if let Some(storage) = &current {
-                    network.refresh(
-                        &storage.settings().favorites.clone(),
-                        storage.settings().port,
-                    );
-                }
+            NetCommand::Answer { session_id, answer } => network.answer(session_id, answer),
+            NetCommand::UpdateStorage(storage) => {
+                *network.storage.lock().unwrap() = Some(storage.clone());
+                network.current = Some(storage.clone());
+                current = Some(storage);
+            }
+            NetCommand::Refresh(storage) => {
+                *network.storage.lock().unwrap() = Some(storage.clone());
+                network.current = Some(storage.clone());
+                network.refresh(
+                    &storage.settings().favorites.clone(),
+                    storage.settings().port,
+                );
+                current = Some(storage);
             }
             NetCommand::CancelReceive => network.cancel_receive().await,
             NetCommand::FinishReceive(session_id) => {
@@ -1739,4 +1957,216 @@ pub fn text_payload(info: RegisterDtoV2, text: &str) -> (Payload, u64) {
         },
         size,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn file(name: &str, size: u64) -> FileDto {
+        FileDto {
+            id: name.to_string(),
+            file_name: name.to_string(),
+            size,
+            file_type: "application/octet-stream".to_string(),
+            sha256: None,
+            preview: None,
+            metadata: None,
+        }
+    }
+
+    fn offered(names: &[&str]) -> Vec<(String, FileDto)> {
+        names
+            .iter()
+            .map(|name| (name.to_string(), file(name, 1)))
+            .collect()
+    }
+
+    #[test]
+    fn answer_filters_unknown_ids_and_keeps_all_selected_files() {
+        let offered = offered(&["a", "b", "c"]);
+        let plan = resolve_answer(
+            Answer::AcceptRenamed {
+                ids: ["a", "b", "unknown"].map(String::from).into(),
+                renames: HashMap::from([("a".to_string(), "renamed".to_string())]),
+            },
+            &offered,
+            true,
+        )
+        .expect("accept");
+        assert_eq!(plan.ids, ["a", "b"].map(String::from).into());
+        assert_eq!(
+            plan.renames,
+            HashMap::from([("a".to_string(), "renamed".to_string())])
+        );
+        assert!(!plan.pair);
+    }
+
+    #[test]
+    fn empty_answer_is_not_expanded_to_everything() {
+        let plan = resolve_answer(Answer::Accept(HashSet::new()), &offered(&["a", "b"]), true)
+            .expect("accept");
+        assert!(plan.ids.is_empty());
+        assert!(!plan.pair);
+    }
+
+    #[test]
+    fn pairing_requires_a_verified_sender() {
+        let answer = Answer::AcceptAndPair {
+            ids: ["a"].map(String::from).into(),
+            renames: HashMap::new(),
+        };
+        assert!(
+            !resolve_answer(answer, &offered(&["a"]), false)
+                .unwrap()
+                .pair
+        );
+        let answer = Answer::AcceptAndPair {
+            ids: ["a"].map(String::from).into(),
+            renames: HashMap::new(),
+        };
+        assert!(resolve_answer(answer, &offered(&["a"]), true).unwrap().pair);
+        assert!(resolve_answer(Answer::Decline, &offered(&["a"]), true).is_none());
+    }
+
+    #[test]
+    fn folder_paths_keep_their_directories() {
+        assert_eq!(
+            relative_components("Photos/2026/picture.jpg").unwrap(),
+            vec![
+                "Photos".to_string(),
+                "2026".to_string(),
+                "picture.jpg".to_string()
+            ]
+        );
+        assert_eq!(
+            relative_components("Photos\\2026\\picture.jpg").unwrap(),
+            vec![
+                "Photos".to_string(),
+                "2026".to_string(),
+                "picture.jpg".to_string()
+            ]
+        );
+        assert_eq!(
+            relative_components("./a/./b").unwrap(),
+            vec!["a".to_string(), "b".to_string()]
+        );
+    }
+
+    #[test]
+    fn path_traversal_and_absolute_names_are_rejected() {
+        for name in [
+            "../secret",
+            "a/../../secret",
+            "/etc/passwd",
+            "C:\\Windows\\x",
+            "\\server\\x",
+        ] {
+            assert!(relative_components(name).is_err(), "{name} was accepted");
+        }
+    }
+
+    #[test]
+    fn create_unique_creates_nested_dirs_and_never_overwrites() {
+        let root =
+            std::env::temp_dir().join(format!("localsend-desktop-test-{}", uuid::Uuid::new_v4()));
+        let first = create_unique(&root, "trip/day1/photo.jpg").unwrap();
+        assert_eq!(first, root.join("trip/day1/photo.jpg"));
+        assert!(first.exists());
+        let second = create_unique(&root, "trip/day1/photo.jpg").unwrap();
+        assert_eq!(second, root.join("trip/day1/photo (1).jpg"));
+        assert!(second.exists());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn create_unique_sanitizes_illegal_names() {
+        let root =
+            std::env::temp_dir().join(format!("localsend-desktop-test-{}", uuid::Uuid::new_v4()));
+        let path = create_unique(&root, "bad\u{7f}name.txt").unwrap();
+        assert!(
+            !path
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .contains('\u{7f}')
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn messages_need_one_small_text_file() {
+        let mut text = file("id.txt", 4);
+        text.file_type = "text/plain".into();
+        text.preview = Some("hola".into());
+        assert_eq!(
+            message_of(&HashMap::from([(text.id.clone(), text.clone())])),
+            Some("hola".into())
+        );
+        let mut image = text.clone();
+        image.file_type = "image/png".into();
+        assert_eq!(
+            message_of(&HashMap::from([(image.id.clone(), image)])),
+            None
+        );
+        let mut large = text;
+        large.size = (MAX_MESSAGE_BYTES + 1) as u64;
+        assert_eq!(
+            message_of(&HashMap::from([(large.id.clone(), large)])),
+            None
+        );
+    }
+
+    #[test]
+    fn receive_snapshot_counts_only_accepted_files() {
+        let state = ReceiveState {
+            session_id: "s".into(),
+            alias: "peer".into(),
+            started: Instant::now(),
+            progress: ReceiveProgress {
+                files: offered(&["a", "b"]),
+                bytes: HashMap::from([("a".into(), Arc::new(AtomicU64::new(3)))]),
+                done: HashMap::from([("a".into(), PathBuf::from("/tmp/a"))]),
+                failed: HashMap::new(),
+            },
+        };
+        let snapshot = receive_snapshot(&state, false);
+        assert_eq!(snapshot.total, 2);
+        assert_eq!(snapshot.transferred, 3);
+        assert_eq!(snapshot.done_paths.len(), 1);
+        assert_eq!(snapshot.files.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn receive_into_reports_progress_and_removes_a_failed_file() {
+        let root =
+            std::env::temp_dir().join(format!("localsend-desktop-test-{}", uuid::Uuid::new_v4()));
+        let path = create_unique(&root, "failed.bin").unwrap();
+        let progress = Arc::new(AtomicU64::new(0));
+        let (target_tx, target_rx) = oneshot::channel();
+        let path_for_task = path.clone();
+        let task =
+            tokio::spawn(async move { receive_into(path_for_task, progress, target_tx).await });
+        let FileUploadTarget::Path {
+            result_tx,
+            progress_tx,
+            ..
+        } = target_rx.await.unwrap()
+        else {
+            panic!("expected a path target");
+        };
+        progress_tx.unwrap().send(4).await.unwrap();
+        result_tx.send(Err("checksum mismatch".into())).unwrap();
+        assert_eq!(task.await.unwrap(), Err("checksum mismatch".into()));
+        assert!(!path.exists());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn format_bytes_uses_decimal_units() {
+        assert_eq!(format_bytes(0), "0 B");
+        assert_eq!(format_bytes(999), "999 B");
+        assert_eq!(format_bytes(1000), "1.0 kB");
+        assert_eq!(format_bytes(1_500_000), "1.5 MB");
+    }
 }

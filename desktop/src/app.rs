@@ -88,6 +88,8 @@ pub struct AppState {
     pub web_mode: WebModeUi,
     /// PIN for the web share when required.
     pub web_pin: Option<String>,
+    /// Whether the web PIN was chosen explicitly (off stays off).
+    web_pin_explicit: bool,
     /// Device found by a manual-address probe.
     pub manual_device: Option<Device>,
     /// Files chosen for the pending receive; `None` until the first prompt.
@@ -185,6 +187,7 @@ impl AppState {
             web_pending: Vec::new(),
             web_mode: WebModeUi::Disabled,
             web_pin: None,
+            web_pin_explicit: false,
             manual_device: None,
             receive_selection: None,
             receive_renames: HashMap::new(),
@@ -248,16 +251,18 @@ impl AppState {
                     Some(pending.files.iter().map(|(id, _)| id.clone()).collect());
                 self.receive_renames.clear();
                 self.editing_file = None;
+                // A destination chosen for a previous (aborted) session must
+                // not silently apply to this one.
+                if self.receive_destination.is_some() {
+                    self.receive_destination = None;
+                    self.send_cmd(NetCommand::SetReceiveDestination(None));
+                }
             }
         } else {
             self.tracked_pending = None;
             self.receive_selection = None;
             self.receive_renames.clear();
             self.editing_file = None;
-            if self.receive_destination.is_some() {
-                self.receive_destination = None;
-                self.send_cmd(NetCommand::SetReceiveDestination(None));
-            }
         }
         self.receive = self
             .shared
@@ -312,10 +317,15 @@ impl AppState {
                 self.send_cmd(NetCommand::FinishReceive(session_id));
                 self.receive = None;
                 self.receive_cancelled = false;
+                if self.receive_destination.is_some() {
+                    self.receive_destination = None;
+                    self.send_cmd(NetCommand::SetReceiveDestination(None));
+                }
             }
             NetworkEvent::Paired(fingerprint) => {
                 // Pairing is persisted here, on the app's own storage.
                 self.storage.add_paired(&fingerprint);
+                self.send_cmd(NetCommand::UpdateStorage(self.storage.clone()));
             }
             NetworkEvent::ManualDevice(device) => {
                 self.manual_device = Some(*device);
@@ -344,6 +354,9 @@ impl AppState {
                 if let Some(rest) = line.strip_prefix("Server stopped") {
                     self.error = Some(format!("Server stopped{rest}"));
                     self.running = false;
+                    self.pending = None;
+                    self.receive = None;
+                    self.share_session_state_cleared();
                 } else {
                     self.log_line(line);
                 }
@@ -392,12 +405,33 @@ impl AppState {
 
     // ---- user actions ----------------------------------------------------
 
-    /// Answers the pending request. `Answer::Accept` with no ids accepts
-    /// everything offered.
+    /// Answers the pending request. The selection is explicit: an empty
+    /// selection transfers nothing.
     pub fn answer(&mut self, answer: Answer, cx: &mut Context<Self>) {
+        let session_id = self.pending.as_ref().map(|p| p.session_id.clone());
         self.pending = None;
-        self.send_cmd(NetCommand::Answer(answer));
+        if let Some(id) = &session_id {
+            // Claim the request synchronously; otherwise the 5 Hz tick can
+            // read the still-present shared pending request and show it again.
+            let mut shared = self.shared.pending.lock().unwrap();
+            if shared.as_ref().is_some_and(|p| &p.session_id == id) {
+                *shared = None;
+            }
+        }
+        if matches!(&answer, Answer::Decline) && self.receive_destination.is_some() {
+            self.receive_destination = None;
+            self.send_cmd(NetCommand::SetReceiveDestination(None));
+        }
+        self.send_cmd(NetCommand::Answer { session_id, answer });
         cx.notify();
+    }
+
+    fn share_session_state_cleared(&mut self) {
+        self.web_pending.clear();
+        self.shared.web_pending.lock().unwrap().clear();
+        self.receive_selection = None;
+        self.receive_renames.clear();
+        self.editing_file = None;
     }
 
     pub fn cancel_receive(&mut self, cx: &mut Context<Self>) {
@@ -412,7 +446,7 @@ impl AppState {
 
     pub fn rescan(&mut self, cx: &mut Context<Self>) {
         self.scanning = true;
-        self.send_cmd(NetCommand::Refresh);
+        self.send_cmd(NetCommand::Refresh(self.storage.clone()));
         cx.notify();
     }
 
@@ -465,6 +499,7 @@ impl AppState {
     pub fn clear_selected(&mut self, cx: &mut Context<Self>) {
         self.selected.clear();
         self.selected_bytes = 0;
+        self.text_field.set("", cx);
         cx.notify();
     }
 
@@ -585,10 +620,13 @@ impl AppState {
             || before.device_model != after.device_model
             || before.discovery_timeout_ms != after.discovery_timeout_ms
             || before.share_via_link_auto_accept != after.share_via_link_auto_accept
-            || before.alias != after.alias;
+            || before.alias != after.alias
+            || before.device_type != after.device_type;
         if restart {
             self.send_cmd(NetCommand::Restart(self.storage.clone()));
             self.pending = None;
+        } else {
+            self.send_cmd(NetCommand::UpdateStorage(self.storage.clone()));
         }
         cx.notify();
     }
@@ -649,6 +687,7 @@ impl AppState {
     pub fn toggle_favorite(&mut self, device: &Device, cx: &mut Context<Self>) {
         if self.storage.is_favorite(&device.fingerprint) {
             self.storage.remove_favorite(&device.fingerprint);
+            self.storage.remove_paired(&device.fingerprint);
             self.log_line(format!("Removed {} from favorites", device.alias));
         } else {
             self.storage.add_favorite(Favorite {
@@ -658,19 +697,24 @@ impl AppState {
                 port: device.port,
                 https: device.https,
             });
+            self.storage.add_paired(&device.fingerprint);
             self.log_line(format!("Added {} to favorites", device.alias));
         }
+        // Pairing is read by the server loop, favorites by discovery.
+        self.send_cmd(NetCommand::Refresh(self.storage.clone()));
         cx.notify();
     }
 
     pub fn remove_favorite(&mut self, fingerprint: &str, cx: &mut Context<Self>) {
         self.storage.remove_favorite(fingerprint);
-        self.send_cmd(NetCommand::Refresh);
+        self.storage.remove_paired(fingerprint);
+        self.send_cmd(NetCommand::Refresh(self.storage.clone()));
         cx.notify();
     }
 
     pub fn clear_history(&mut self, cx: &mut Context<Self>) {
         self.storage.clear_history();
+        self.confirm_clear_history = false;
         cx.notify();
     }
 
@@ -682,25 +726,53 @@ impl AppState {
     // ---- manual address ---------------------------------------------------
 
     pub fn discover_manual(&mut self, cx: &mut Context<Self>) {
-        let raw = self.manual_field.value(cx).trim().to_string();
+        let raw = self.manual_field.value(cx);
+        let default_port = self.storage.settings().port;
         let port: u16 = self
             .manual_port_field
             .value(cx)
             .trim()
             .parse()
-            .unwrap_or_else(|_| self.storage.settings().port);
-        if raw.is_empty() {
-            self.log_line("Enter an IP address or #id first".into());
+            .ok()
+            .filter(|port| *port > 0)
+            .unwrap_or(default_port);
+        let default_https = self.storage.settings().encryption;
+        let https = if raw.trim().starts_with("https://") {
+            true
+        } else if raw.trim().starts_with("http://") {
+            false
+        } else {
+            default_https
+        };
+        let hosts = match manual_hosts(&raw, &self.local_ips) {
+            Ok(hosts) => hosts,
+            Err(err) => {
+                self.log_line(err);
+                cx.notify();
+                return;
+            }
+        };
+        self.manual_device = None;
+        self.log_line(format!("Probing {}…", raw.trim()));
+        self.send_cmd(NetCommand::DiscoverManual { hosts, port, https });
+        cx.notify();
+    }
+
+    /// Probes one host with a known protocol (used by favorites).
+    pub fn probe_host(&mut self, host: String, port: u16, https: bool, cx: &mut Context<Self>) {
+        if host.trim().is_empty() {
+            self.log_line("This favorite has no address yet; find the device once first".into());
             cx.notify();
             return;
         }
-        let hosts = manual_hosts(&raw, &self.local_ips);
+        self.manual_field.set(host.clone(), cx);
+        self.manual_port_field.set(port.to_string(), cx);
         self.manual_device = None;
-        self.log_line(format!("Probing {raw}…"));
+        self.log_line(format!("Probing {host}…"));
         self.send_cmd(NetCommand::DiscoverManual {
-            hosts,
+            hosts: vec![host],
             port,
-            https: self.storage.settings().encryption,
+            https,
         });
         cx.notify();
     }
@@ -708,7 +780,12 @@ impl AppState {
     // ---- web share ----------------------------------------------------------
 
     pub fn start_web_upload(&mut self, cx: &mut Context<Self>) {
-        let pin = self.web_pin.clone();
+        // Upload mode starts with the receive PIN unless the user changed it.
+        let pin = if self.web_pin_explicit {
+            self.web_pin.clone()
+        } else {
+            self.storage.settings().pin.clone()
+        };
         self.web_mode = WebModeUi::Upload { pin: pin.clone() };
         self.send_cmd(NetCommand::SetWeb(WebChoice::Upload { pin }));
         cx.notify();
@@ -721,6 +798,11 @@ impl AppState {
             return;
         }
         let (payload, _total) = files_payload(self.storage.register_dto(), &self.selected);
+        let pin = if self.web_pin_explicit {
+            self.web_pin.clone()
+        } else {
+            None
+        };
         self.web_mode = WebModeUi::Download {
             files: payload
                 .files
@@ -731,13 +813,15 @@ impl AppState {
         self.send_cmd(NetCommand::SetWeb(WebChoice::Download {
             files: payload.files,
             sources: payload.sources,
-            pin: self.web_pin.clone(),
+            pin,
         }));
         cx.notify();
     }
 
     pub fn clear_web(&mut self, cx: &mut Context<Self>) {
         self.web_mode = WebModeUi::Disabled;
+        self.web_pin = None;
+        self.web_pin_explicit = false;
         self.send_cmd(NetCommand::SetWeb(WebChoice::Disabled));
         cx.notify();
     }
@@ -747,17 +831,28 @@ impl AppState {
         cx.notify();
     }
 
+    /// The PIN currently protecting the web share, if any.
+    pub fn current_web_pin(&self) -> Option<String> {
+        if self.web_pin_explicit {
+            self.web_pin.clone()
+        } else if matches!(&self.web_mode, WebModeUi::Upload { .. }) {
+            self.storage.settings().pin.clone()
+        } else {
+            None
+        }
+    }
+
     pub fn generate_web_pin(&mut self, cx: &mut Context<Self>) {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        self.web_pin = Some(format!("{:06}", nanos % 1_000_000));
-        cx.notify();
+        // UUIDv4 is generated from the OS CSPRNG; six decimal digits are the
+        // same strength as any other PIN of that length.
+        let uuid = uuid::Uuid::new_v4();
+        let value = u128::from_le_bytes(*uuid.as_bytes()) % 1_000_000;
+        self.set_web_pin(Some(format!("{value:06}")), cx);
     }
 
     pub fn set_web_pin(&mut self, pin: Option<String>, cx: &mut Context<Self>) {
         self.web_pin = pin;
+        self.web_pin_explicit = true;
         // Re-apply the current web mode with the new PIN.
         match &self.web_mode {
             WebModeUi::Upload { .. } => self.start_web_upload(cx),
@@ -783,16 +878,13 @@ impl AppState {
     pub fn apply_alias(&mut self, cx: &mut Context<Self>) {
         let value = self.alias_field.value(cx);
         let trimmed = value.trim().to_string();
-        self.patch_settings(
-            |s| {
-                s.alias = if trimmed.is_empty() {
-                    None
-                } else {
-                    Some(trimmed)
-                };
-            },
-            cx,
-        );
+        if trimmed.is_empty() {
+            self.alias_field.set(self.alias(), cx);
+            self.log_line("The device name cannot be empty".into());
+            cx.notify();
+            return;
+        }
+        self.patch_settings(move |s| s.alias = Some(trimmed), cx);
     }
 
     pub fn randomize_alias(&mut self, cx: &mut Context<Self>) {
@@ -836,8 +928,24 @@ impl AppState {
     pub fn apply_multicast(&mut self, cx: &mut Context<Self>) {
         let value = self.multicast_field.value(cx);
         let trimmed = value.trim().to_string();
+        if !trimmed.is_empty()
+            && !trimmed
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|address| address.is_multicast())
+        {
+            let current = self
+                .storage
+                .settings()
+                .multicast_group
+                .clone()
+                .unwrap_or_default();
+            self.multicast_field.set(current, cx);
+            self.log_line("The multicast group must be a multicast IP address".into());
+            cx.notify();
+            return;
+        }
         self.patch_settings(
-            |s| {
+            move |s| {
                 s.multicast_group = if trimmed.is_empty() {
                     None
                 } else {
@@ -875,11 +983,13 @@ impl AppState {
 
     pub fn add_network_pattern(&mut self, whitelist: bool, cx: &mut Context<Self>) {
         let pattern = self.pattern_field.value(cx).trim().to_string();
-        if pattern.is_empty() {
+        if !valid_network_pattern(&pattern) {
+            self.log_line(
+                "Use an IP address or * wildcards that do not cross dots (192.168.1.*)".into(),
+            );
             cx.notify();
             return;
         }
-        self.pattern_field.set(String::new(), cx);
         self.patch_settings(
             |s| {
                 let list = if whitelist {
@@ -944,14 +1054,18 @@ impl AppState {
     }
 
     pub fn apply_rename(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self.editing_file.take() else {
+        let Some(id) = self.editing_file.clone() else {
             cx.notify();
             return;
         };
         let name = self.rename_field.value(cx).trim().to_string();
-        if !name.is_empty() && !name.contains('/') && !name.contains('\\') {
-            self.receive_renames.insert(id, name);
+        if !valid_file_name(&name) {
+            self.log_line("Invalid file name".into());
+            cx.notify();
+            return;
         }
+        self.receive_renames.insert(id, name);
+        self.editing_file = None;
         cx.notify();
     }
 
@@ -969,18 +1083,25 @@ impl AppState {
             .receive_selection
             .clone()
             .unwrap_or_else(|| pending.files.iter().map(|(id, _)| id.clone()).collect());
-        let answer = if self.receive_renames.is_empty() {
-            Answer::Accept(selected)
-        } else {
-            Answer::AcceptRenamed(
-                self.receive_renames
-                    .iter()
-                    .filter(|(id, _)| selected.contains(*id))
-                    .map(|(id, name)| (id.clone(), name.clone()))
-                    .collect(),
-            )
+        self.answer(
+            crate::network::answer_for_selection(&selected, &self.receive_renames, false),
+            cx,
+        );
+    }
+
+    /// Accepts the selected files and pairs the verified sender.
+    pub fn accept_selected_and_pair(&mut self, cx: &mut Context<Self>) {
+        let Some(pending) = self.pending.clone() else {
+            return;
         };
-        self.answer(answer, cx);
+        let selected = self
+            .receive_selection
+            .clone()
+            .unwrap_or_else(|| pending.files.iter().map(|(id, _)| id.clone()).collect());
+        self.answer(
+            crate::network::answer_for_selection(&selected, &self.receive_renames, true),
+            cx,
+        );
     }
 
     pub fn pick_receive_destination(&mut self, cx: &mut Context<Self>) {
@@ -1052,10 +1173,6 @@ impl AppState {
             payload,
         });
     }
-
-    pub fn accept_all(&self) -> Answer {
-        Answer::Accept(HashSet::new())
-    }
 }
 
 /// Size of one picked path: the file itself, or the whole tree for a folder.
@@ -1094,33 +1211,87 @@ pub fn start(cx: &mut gpui::App) -> State {
     cx.new(AppState::new)
 }
 
+/// A legal single file name for a receive rename.
+fn valid_file_name(name: &str) -> bool {
+    !name.is_empty()
+        && name != "."
+        && name != ".."
+        && !name.contains('/')
+        && !name.contains('\\')
+        && !name.chars().any(char::is_control)
+        && localsend::util::filename::is_valid(name, localsend::util::filename::Rules::current())
+}
+
+/// The wildcard syntax core's InterfaceFilter supports: an exact address or
+/// `*` that does not cross a dot. CIDR is not supported.
+fn valid_network_pattern(pattern: &str) -> bool {
+    !pattern.is_empty()
+        && pattern
+            .chars()
+            .all(|c| c.is_ascii_hexdigit() || matches!(c, '.' | ':' | '*'))
+}
+
 /// Expands a manual address into probe hosts: a `#id` (or bare number) tries
 /// that last octet on every local IPv4 subnet; anything else is used as a
 /// host (scheme, path and port suffix stripped).
-fn manual_hosts(raw: &str, local_ips: &[String]) -> Vec<String> {
-    let trimmed = raw.trim().trim_start_matches('#');
-    if !trimmed.is_empty() && trimmed.bytes().all(|b| b.is_ascii_digit()) {
+fn manual_hosts(raw: &str, local_ips: &[String]) -> Result<Vec<String>, String> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Err("Enter an IP address or #id first".to_string());
+    }
+    let visual_id = raw.strip_prefix('#').map(str::trim);
+    let visual_id = match visual_id {
+        Some(text) => {
+            if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
+                return Err("Visual ID must be a number between 1 and 254".to_string());
+            }
+            Some(text)
+        }
+        None if raw.bytes().all(|b| b.is_ascii_digit()) => Some(raw),
+        None => None,
+    };
+    if let Some(text) = visual_id {
+        let id: u16 = text
+            .parse()
+            .map_err(|_| "Visual ID must be a number between 1 and 254".to_string())?;
+        if !(1..=254).contains(&id) {
+            return Err("Visual ID must be between 1 and 254".to_string());
+        }
         let mut hosts = Vec::new();
         for ip in local_ips {
             if let Ok(v4) = ip.parse::<std::net::Ipv4Addr>() {
                 let mut octets = v4.octets();
-                octets[3] = trimmed.parse().unwrap_or(0);
+                octets[3] = id as u8;
                 hosts.push(std::net::Ipv4Addr::from(octets).to_string());
             }
         }
         if hosts.is_empty() {
-            hosts.push(raw.to_string());
+            return Err(
+                "No local IPv4 address to derive the IP from; enter the full IP address"
+                    .to_string(),
+            );
         }
-        return hosts;
+        return Ok(hosts);
     }
-    let host = raw
-        .trim()
+    let authority = raw
         .strip_prefix("https://")
-        .or_else(|| raw.trim().strip_prefix("http://"))
-        .unwrap_or(raw.trim());
-    let host = host.split('/').next().unwrap_or(host);
-    let host = host.split(':').next().unwrap_or(host);
-    vec![host.to_string()]
+        .or_else(|| raw.strip_prefix("http://"))
+        .unwrap_or(raw)
+        .split('/')
+        .next()
+        .unwrap_or(raw);
+    let host = if let Some(rest) = authority.strip_prefix('[') {
+        rest.split(']').next().unwrap_or(rest).to_string()
+    } else if authority.matches(':').count() == 1 {
+        authority.split(':').next().unwrap_or(authority).to_string()
+    } else {
+        authority.to_string()
+    };
+    if host.is_empty() {
+        Err("Enter an IP address or #id first".to_string())
+    } else {
+        Ok(vec![host])
+    }
 }
 
 fn system_host_name() -> Option<String> {
@@ -1144,4 +1315,99 @@ pub fn open_with_system(path: &std::path::Path) {
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     let command = std::process::Command::new("xdg-open").arg(path).spawn();
     let _ = command;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn visual_id_targets_every_local_ipv4_subnet() {
+        let ips = vec![
+            "192.168.1.20".to_string(),
+            "10.0.0.5".to_string(),
+            "fe80::1".to_string(),
+        ];
+        assert_eq!(
+            manual_hosts("#42", &ips).unwrap(),
+            vec!["192.168.1.42".to_string(), "10.0.0.42".to_string()]
+        );
+        assert_eq!(manual_hosts("42", &ips).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn visual_id_rejects_out_of_range_values() {
+        let ips = vec!["192.168.1.20".to_string()];
+        assert!(manual_hosts("#0", &ips).is_err());
+        assert!(manual_hosts("#255", &ips).is_err());
+        assert!(manual_hosts("#999", &ips).is_err());
+        assert!(manual_hosts("#abc", &ips).is_err());
+        assert!(manual_hosts("#3", &[]).is_err());
+    }
+
+    #[test]
+    fn manual_host_accepts_urls_ports_and_ipv6() {
+        let none: Vec<String> = Vec::new();
+        assert_eq!(
+            manual_hosts("https://192.168.1.7:53317/api", &none).unwrap(),
+            vec!["192.168.1.7".to_string()]
+        );
+        assert_eq!(
+            manual_hosts("[fe80::1]:53317", &none).unwrap(),
+            vec!["fe80::1".to_string()]
+        );
+        assert_eq!(
+            manual_hosts("2001:db8::5", &none).unwrap(),
+            vec!["2001:db8::5".to_string()]
+        );
+        assert!(manual_hosts("   ", &none).is_err());
+    }
+
+    #[test]
+    fn rename_validation_rejects_paths_and_control_characters() {
+        assert!(valid_file_name("document.pdf"));
+        assert!(valid_file_name("éxito.txt"));
+        assert!(!valid_file_name(""));
+        assert!(!valid_file_name("."));
+        assert!(!valid_file_name(".."));
+        assert!(!valid_file_name("a/b.txt"));
+        assert!(!valid_file_name("a\\b.txt"));
+        assert!(!valid_file_name("bad\u{7f}name"));
+    }
+
+    #[test]
+    fn network_pattern_uses_core_wildcard_syntax() {
+        assert!(valid_network_pattern("192.168.1.*"));
+        assert!(valid_network_pattern("192.168.*.42"));
+        assert!(valid_network_pattern("fe80::1:*"));
+        assert!(!valid_network_pattern(""));
+        assert!(!valid_network_pattern("192.168.0.0/24"));
+        assert!(!valid_network_pattern("192.168.1.4 2"));
+    }
+
+    #[test]
+    fn answer_selection_is_explicit_and_carries_all_renames() {
+        let selected = HashSet::from(["a".to_string(), "b".to_string()]);
+        let renames = HashMap::from([
+            ("a".to_string(), "renamed.txt".to_string()),
+            ("c".to_string(), "ignored.txt".to_string()),
+        ]);
+        match crate::network::answer_for_selection(&selected, &renames, false) {
+            Answer::AcceptRenamed { ids, renames } => {
+                assert_eq!(ids, selected);
+                assert_eq!(renames.len(), 1);
+                assert_eq!(renames["a"], "renamed.txt");
+            }
+            _ => panic!("expected a renamed accept"),
+        }
+        match crate::network::answer_for_selection(&HashSet::new(), &renames, false) {
+            Answer::Accept(ids) => assert!(ids.is_empty()),
+            _ => panic!("an empty selection must stay empty"),
+        }
+        match crate::network::answer_for_selection(&selected, &renames, true) {
+            Answer::AcceptAndPair { ids, .. } => assert_eq!(ids, selected),
+            _ => panic!("expected accept-and-pair"),
+        }
+    }
 }
