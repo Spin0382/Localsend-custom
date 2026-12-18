@@ -538,7 +538,6 @@ impl Network {
 
         let loop_state = ServerLoop {
             net_tx: self.tx.clone(),
-            storage: storage.clone(),
             pending: Arc::clone(&self.shared.pending),
             answer: Arc::clone(&self.answer),
             receive: Arc::clone(&self.shared.receive),
